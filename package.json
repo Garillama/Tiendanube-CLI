@@ -10,6 +10,7 @@
     "doctor": "node scripts/doctor.mjs",
     "desktop:dev": "pnpm --filter @tiendanube-cli/desktop dev",
     "desktop:build": "pnpm --filter @tiendanube-cli/desktop build:desktop",
-    "desktop:preview": "pnpm --filter @tiendanube-cli/desktop preview"
+    "desktop:preview": "pnpm --filter @tiendanube-cli/desktop preview",
+    "install:app": "bash scripts/install-app.sh"
   }
 }

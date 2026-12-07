@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { TiendanubeLogo } from "./TiendanubeLogo";
 import { AgentsSettings } from "./components/AgentsSettings";
-import { TerminalPane } from "./components/TerminalPane";
+import { TerminalPane, type TerminalPaneHandle, type TerminalTab } from "./components/TerminalPane";
 import {
   nativeBridge,
   type ChatMessage,
@@ -9,7 +9,6 @@ import {
   type ModelProfile,
   type StudioBridge,
   type TiendanubeCliAction,
-  type TiendanubeCliSession,
   type TiendanubeCliStatus,
   type TiendanubeStore,
   type TiendanubeTheme,
@@ -18,7 +17,7 @@ import {
   type WorkspaceGitStatus
 } from "./lib/bridge";
 
-type CenterTab = "chat" | "terminal" | "agents";
+type CenterTab = "terminal" | "chat" | "agents";
 type InspectorTab = "files" | "git";
 
 function ThemePublicationBadge({ productive }: { productive: boolean }) {
@@ -34,7 +33,7 @@ function ThemePublicationBadge({ productive }: { productive: boolean }) {
 }
 
 export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
-  const [centerTab, setCenterTab] = useState<CenterTab>("chat");
+  const [centerTab, setCenterTab] = useState<CenterTab>("terminal");
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("files");
 
   const [cliStatus, setCliStatus] = useState<TiendanubeCliStatus | null>(null);
@@ -51,7 +50,6 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
   const [selectedThemeId, setSelectedThemeId] = useState("");
   const [themeWorkspacePath, setThemeWorkspacePath] = useState("");
 
-  const [cliSession, setCliSession] = useState<TiendanubeCliSession | null>(null);
   const [pendingAction, setPendingAction] = useState<TiendanubeCliAction | null>(null);
   const [cliError, setCliError] = useState("");
 
@@ -70,6 +68,8 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
   const [prompt, setPrompt] = useState("");
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState("");
+
+  const terminalRef = useRef<TerminalPaneHandle>(null);
 
   const selectedTheme = themes.find((item) => item.id === selectedThemeId);
   const enabledProfiles = profiles.filter((item) => item.enabled);
@@ -220,22 +220,6 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
     return () => { active = false; };
   }, [activeSessionId, bridge]);
 
-  useEffect(() => {
-    if (!cliSession?.running) return;
-    const timer = window.setInterval(() => {
-      void bridge.cliPoll(cliSession.sessionId).then((next) => {
-        setCliSession(next);
-        if (!next.running && next.exitCode === 0) {
-          if (next.action === "login") void loadStores();
-          if (next.action === "pull" && themeWorkspacePath) void refreshWorkspaceInspector(themeWorkspacePath);
-        }
-      }).catch((error) => {
-        setCliError(error instanceof Error ? error.message : "No se pudo consultar la sesión CLI");
-      });
-    }, 650);
-    return () => window.clearInterval(timer);
-  }, [bridge, cliSession?.running, cliSession?.sessionId, loadStores, refreshWorkspaceInspector, themeWorkspacePath]);
-
   const saveWorkspaceRoot = async (event: FormEvent) => {
     event.preventDefault();
     try {
@@ -252,26 +236,12 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
   const executeCliAction = async (action: TiendanubeCliAction) => {
     setPendingAction(null);
     setCliError("");
-    const targetPath = action === "login" ? workspaceRoot : themeWorkspacePath;
-    if (!targetPath) {
-      setCliError("Prepara una carpeta de trabajo antes de ejecutar el CLI.");
-      return;
-    }
     if (action !== "login" && selectedTheme && !selectedTheme.sectionable) {
       setCliError("Esta plantilla es clásica; esta versión opera solo sobre plantillas seccionables Ipanema.");
       return;
     }
-    try {
-      const next = await bridge.cliStart({
-        action,
-        workspacePath: targetPath,
-        themeId: action === "login" ? undefined : selectedThemeId,
-        alias: action === "login" ? undefined : selectedAlias || undefined
-      });
-      setCliSession(next);
-    } catch (error) {
-      setCliError(error instanceof Error ? error.message : "No se pudo iniciar Tiendanube CLI");
-    }
+    setCenterTab("terminal");
+    await terminalRef.current?.launchTiendanube(action);
   };
 
   const requestCliAction = (action: TiendanubeCliAction) => {
@@ -282,19 +252,10 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
     setPendingAction(action);
   };
 
-  const sendCliInput = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!cliSession) return;
-    const form = event.currentTarget;
-    const value = String(new FormData(form).get("cliInput") ?? "").trim();
-    if (!value) return;
-    form.reset();
-    try {
-      await bridge.cliInput(cliSession.sessionId, value);
-    } catch (error) {
-      setCliError(error instanceof Error ? error.message : "No se pudo enviar respuesta al CLI");
-    }
-  };
+  const handlePtyFinished = useCallback((kind: TerminalTab["kind"]) => {
+    if (kind === "login") void loadStores();
+    if (kind === "pull" && themeWorkspacePath) void refreshWorkspaceInspector(themeWorkspacePath);
+  }, [loadStores, refreshWorkspaceInspector, themeWorkspacePath]);
 
   const createNewSession = async () => {
     if (!selectedAlias || !selectedTheme) return;
@@ -374,7 +335,6 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
   const visibleFiles = files.filter((entry) =>
     entry.path.toLowerCase().includes(fileFilter.trim().toLowerCase())
   );
-  const watchActive = cliSession?.running && cliSession.action === "watch";
 
   return (
     <div className="tn-orca">
@@ -385,11 +345,11 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
         </div>
 
         <nav className="tn-topbar__tabs" aria-label="Modos del estudio">
+          <button className={centerTab === "terminal" ? "is-active" : ""} onClick={() => setCenterTab("terminal")}>
+            Terminal
+          </button>
           <button className={centerTab === "chat" ? "is-active" : ""} onClick={() => setCenterTab("chat")}>
             Estudio (Chat)
-          </button>
-          <button className={centerTab === "terminal" ? "is-active" : ""} onClick={() => setCenterTab("terminal")}>
-            Terminal PTY
           </button>
           <button className={centerTab === "agents" ? "is-active" : ""} onClick={() => setCenterTab("agents")}>
             Modelos y Agentes
@@ -403,7 +363,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
           <button
             className="tn-btn tn-btn--primary"
             onClick={() => requestCliAction("login")}
-            disabled={!cliStatus?.installed || !!cliSession?.running}
+            disabled={!cliStatus?.installed}
           >
             + Conectar tienda
           </button>
@@ -415,7 +375,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
 
       {editingRoot && (
         <form className="root-bar" onSubmit={(event) => void saveWorkspaceRoot(event)}>
-          <label htmlFor="workspace-root-input">Carpeta raíz de workspaces Tiendanube</label>
+          <label htmlFor="workspace-root-input">Carpeta raíz donde guardas tus tiendas y plantillas</label>
           <input
             id="workspace-root-input"
             value={rootDraft}
@@ -505,45 +465,35 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
           <section className="explorer-section">
             <header>
               <h2>03 · Acciones CLI</h2>
-              {watchActive && <span className="pill pill--ok">watch activo</span>}
             </header>
             <div className="cli-actions-stack">
               <button
                 className="tn-btn"
-                disabled={!selectedTheme || !selectedTheme.sectionable || !!cliSession?.running}
+                disabled={!selectedTheme || !selectedTheme.sectionable}
                 onClick={() => requestCliAction("pull")}
               >
                 Descargar (`theme pull`)
               </button>
               <button
                 className="tn-btn"
-                disabled={!selectedTheme || !themeWorkspacePath || !!cliSession?.running}
+                disabled={!selectedTheme || !themeWorkspacePath}
                 onClick={() => requestCliAction("fork")}
               >
                 Hacer fork (`theme fork`)
               </button>
-              {watchActive ? (
-                <button
-                  className="tn-btn tn-btn--danger"
-                  onClick={() => cliSession && void bridge.cliStop(cliSession.sessionId).then(setCliSession)}
-                >
-                  Detener watch
-                </button>
-              ) : (
-                <button
-                  className="tn-btn"
-                  disabled={!selectedTheme || !themeWorkspacePath || !!cliSession?.running}
-                  onClick={() => requestCliAction("watch")}
-                >
-                  Iniciar watch (`theme watch`)
-                </button>
-              )}
+              <button
+                className="tn-btn"
+                disabled={!selectedTheme || !themeWorkspacePath}
+                onClick={() => requestCliAction("watch")}
+              >
+                Iniciar watch (`theme watch`)
+              </button>
             </div>
           </section>
 
           <section className="explorer-section explorer-section--grow">
             <header>
-              <h2>04 · Sesiones</h2>
+              <h2>04 · Sesiones de chat</h2>
               <button className="tn-link" onClick={() => void createNewSession()} disabled={!selectedTheme}>
                 + Nueva
               </button>
@@ -568,7 +518,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
                 ))}
               </ul>
             ) : (
-              <p className="muted-empty">Envía un mensaje o crea una sesión para esta plantilla.</p>
+              <p className="muted-empty">Cambia a Estudio (Chat) para conversar con agentes sobre el tema.</p>
             )}
           </section>
         </aside>
@@ -582,30 +532,20 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
             <span className="context-strip__path">{themeWorkspacePath || workspaceRoot || "—"}</span>
           </div>
 
-          {cliSession && (
-            <section className="cli-inline-session" aria-label="Sesión Tiendanube CLI">
-              <header>
-                <strong>tiendanube {cliSession.action}</strong>
-                <span>{cliSession.running ? "En ejecución" : `Finalizado (${cliSession.exitCode ?? 0})`}</span>
-              </header>
-              <pre role="log" aria-live="polite">{cliSession.lines.slice(-12).join("\n") || "Ejecutando…"}</pre>
-              {cliSession.running ? (
-                <form onSubmit={(event) => void sendCliInput(event)}>
-                  <input
-                    name="cliInput"
-                    type={cliSession.action === "login" ? "password" : "text"}
-                    placeholder={cliSession.action === "login" ? "Pega el token de Tiendanube…" : "Respuesta para el CLI…"}
-                    autoComplete="off"
-                  />
-                  <button className="tn-btn tn-btn--primary">Enviar</button>
-                </form>
-              ) : (
-                <button className="tn-link" onClick={() => setCliSession(null)}>Ocultar salida</button>
-              )}
-            </section>
-          )}
-
           {cliError && <p className="tn-inline-error" role="alert">{cliError}</p>}
+
+          <div className={centerTab === "terminal" ? "center-view is-active" : "center-view"}>
+            <TerminalPane
+              ref={terminalRef}
+              bridge={bridge}
+              workspacePath={themeWorkspacePath || workspaceRoot}
+              selectedAlias={selectedAlias}
+              selectedThemeId={selectedThemeId}
+              selectedThemeTitle={selectedTheme?.title ?? ""}
+              onSessionFinished={handlePtyFinished}
+              onRequestAction={requestCliAction}
+            />
+          </div>
 
           {centerTab === "chat" && (
             <section className="chat-studio" aria-label="Chat de estudio">
@@ -669,17 +609,6 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
                 {chatError && <p className="tn-inline-error" role="alert">{chatError}</p>}
               </form>
             </section>
-          )}
-
-          {centerTab === "terminal" && (
-            <TerminalPane
-              bridge={bridge}
-              workspacePath={themeWorkspacePath || workspaceRoot}
-              selectedAlias={selectedAlias}
-              selectedThemeId={selectedThemeId}
-              activeCliSessionLines={cliSession?.lines ?? []}
-              onStartTiendanubeAction={requestCliAction}
-            />
           )}
 
           {centerTab === "agents" && (
@@ -777,10 +706,9 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
       </div>
 
       <footer className="tn-statusbar">
-        <span>● Listo</span>
+        <span>● Terminal lista</span>
         <span>Tienda: {selectedAlias || "—"}</span>
         <span>Plantilla: {selectedTheme ? `${selectedTheme.title} (#${selectedTheme.id})` : "—"}</span>
-        <span>{watchActive ? "Watch activo" : "Watch detenido"}</span>
         <span>100% local · Sin publicación automática</span>
       </footer>
 
@@ -788,7 +716,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
         <div className="consent-dialog" role="alertdialog" aria-modal="true" aria-labelledby="tn-confirm-title">
           <strong id="tn-confirm-title">
             {pendingAction === "pull"
-              ? "¿Descargar esta plantilla?"
+              ? "¿Descargar esta plantilla en la terminal?"
               : pendingAction === "watch"
                 ? "¿Iniciar sincronización automática (`watch`)?"
                 : "¿Hacer fork de la plantilla?"}

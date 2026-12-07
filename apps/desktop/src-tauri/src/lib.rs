@@ -145,6 +145,13 @@ pub fn run() {
     let config = load_local_config().expect("configuracion local valida");
     let storage = StorageState::open(&config.data_dir).expect("almacen SQLite local");
 
+    if let Some(arg_path) = std::env::args().nth(1) {
+        let trimmed = arg_path.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('-') {
+            let _ = set_workspace_root(&storage, trimmed);
+        }
+    }
+
     tauri::Builder::default()
         .manage(storage)
         .manage(TiendanubeCliState::default())

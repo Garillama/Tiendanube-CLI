@@ -17,6 +17,10 @@ vi.mock("@xterm/xterm", () => ({
     clear() {}
     focus() {}
     dispose() {}
+    getSelection() {
+      return "";
+    }
+    attachCustomKeyEventHandler() {}
     onData() {
       return { dispose: () => undefined };
     }

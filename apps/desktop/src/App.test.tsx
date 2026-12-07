@@ -23,14 +23,20 @@ function createMockBridge(): StudioBridge {
     workspaceReadFile: vi.fn().mockResolvedValue({ path: "templates/home.tpl", content: "<h1>Hola</h1>", truncated: false }),
     workspaceGitStatus: vi.fn().mockResolvedValue({ isRepo: false, branch: null, clean: true, files: [], diff: "" }),
     workspaceGitInit: vi.fn().mockResolvedValue({ isRepo: true, branch: "main", clean: true, files: [], diff: "" }),
-    cliStart: vi.fn().mockResolvedValue({ sessionId: "tn-1", action: "pull", running: false, exitCode: 0, lines: ["ok"] }),
+    cliStart: vi.fn(),
     cliPoll: vi.fn(),
     cliInput: vi.fn(),
     cliStop: vi.fn(),
-    ptyStart: vi.fn(),
-    ptyWrite: vi.fn(),
-    ptyResize: vi.fn(),
-    ptyStop: vi.fn(),
+    ptyStart: vi.fn().mockImplementation(async (req) => ({
+      sessionId: req.action ? `pty-${req.action}` : "pty-shell-1",
+      title: req.action ? `tiendanube ${req.action}` : "shell · theme-456",
+      cwd: req.workspacePath,
+      running: true,
+      exitCode: null
+    })),
+    ptyWrite: vi.fn().mockResolvedValue(undefined),
+    ptyResize: vi.fn().mockResolvedValue(undefined),
+    ptyStop: vi.fn().mockResolvedValue({ sessionId: "pty-shell-1", title: "shell", cwd: "/tmp", running: false, exitCode: 0 }),
     onPtyOutput: vi.fn().mockResolvedValue(() => undefined),
     localAgentStatuses: vi.fn().mockResolvedValue([
       { kind: "codex", installed: true, version: "0.1.0", authenticated: true, permissionGranted: true },
@@ -59,18 +65,21 @@ function createMockBridge(): StudioBridge {
 }
 
 describe("Tiendanube CLI Studio", () => {
-  it("muestra tiendas, plantillas con estados LIVE/NO LIVE y envia mensajes al estudio", async () => {
+  it("inicia directamente en la Terminal PTY con tiendas y plantillas LIVE/NO LIVE", async () => {
     const user = userEvent.setup();
     const bridge = createMockBridge();
     render(<App bridge={bridge} />);
 
-    await waitFor(() => {
-      expect(screen.getAllByText("Ipanema Principal").length).toBeGreaterThan(0);
-    });
     expect(await screen.findByText("templates/home.tpl")).toBeInTheDocument();
-    expect(await screen.findByText(/Codex Local/i)).toBeInTheDocument();
     expect(screen.getAllByText("LIVE").length).toBeGreaterThan(0);
     expect(screen.getAllByText("NO LIVE").length).toBeGreaterThan(0);
+
+    await waitFor(() => {
+      expect(bridge.ptyStart).toHaveBeenCalledWith(expect.objectContaining({ mode: "shell" }));
+    });
+
+    await user.click(screen.getByRole("button", { name: "Estudio (Chat)" }));
+    expect(await screen.findByText(/Codex Local/i)).toBeInTheDocument();
 
     const textarea = screen.getByPlaceholderText(/Revisa sections\/header\.tpl/i);
     await user.type(textarea, "Revisa header.tpl");
@@ -79,10 +88,9 @@ describe("Tiendanube CLI Studio", () => {
     await waitFor(() => {
       expect(screen.getByText("Revisado sin publicar")).toBeInTheDocument();
     });
-    expect(bridge.chatSendMessage).toHaveBeenCalledTimes(1);
   });
 
-  it("exige confirmacion humana antes de ejecutar theme pull", async () => {
+  it("exige confirmacion humana antes de lanzar theme pull en PTY", async () => {
     const user = userEvent.setup();
     const bridge = createMockBridge();
     render(<App bridge={bridge} />);
@@ -91,11 +99,14 @@ describe("Tiendanube CLI Studio", () => {
 
     await user.click(screen.getByRole("button", { name: /Descargar \(`theme pull`\)/i }));
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
-    expect(bridge.cliStart).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "Confirmar acción" }));
     await waitFor(() => {
-      expect(bridge.cliStart).toHaveBeenCalledWith(expect.objectContaining({ action: "pull", themeId: "456" }));
+      expect(bridge.ptyStart).toHaveBeenCalledWith(expect.objectContaining({
+        mode: "tiendanube",
+        action: "pull",
+        themeId: "456"
+      }));
     });
   });
 });

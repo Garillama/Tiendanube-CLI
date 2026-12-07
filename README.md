@@ -40,3 +40,17 @@ pnpm install
 pnpm run doctor
 pnpm desktop:dev
 ```
+
+## Instalar en tu equipo (lanzador + comando de terminal)
+
+```bash
+pnpm install:app
+```
+
+Después de instalar, puedes abrirla desde tu menú de aplicaciones (**Tiendanube CLI Studio**) o directamente desde tu terminal:
+
+```bash
+tiendanube-studio
+# o apuntando a una carpeta existente de tiendas:
+tiendanube-studio /ruta/a/tus-tiendas
+```

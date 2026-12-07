@@ -190,16 +190,16 @@ pub fn theme_arguments(
 
 pub fn cli_command(binary: &Path) -> Command {
     let mut command = Command::new(binary);
+    let mut paths = Vec::new();
     if let Some(parent) = binary
         .parent()
-        .filter(|parent| parent.join("node").is_file())
+        .filter(|parent| !parent.as_os_str().is_empty())
     {
-        let current = std::env::var_os("PATH").unwrap_or_default();
-        let mut paths = vec![parent.to_path_buf()];
-        paths.extend(std::env::split_paths(&current));
-        if let Ok(path) = std::env::join_paths(paths) {
-            command.env("PATH", path);
-        }
+        paths.push(parent.to_path_buf());
+    }
+    paths.extend(crate::config::user_bin_directories());
+    if let Ok(joined) = std::env::join_paths(paths) {
+        command.env("PATH", joined);
     }
     command
 }

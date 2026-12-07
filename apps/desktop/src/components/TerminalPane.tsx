@@ -1,178 +1,463 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, forwardRef } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import type { PtySessionInfo, StudioBridge, TiendanubeCliAction } from "../lib/bridge";
+import type { StudioBridge, TiendanubeCliAction } from "../lib/bridge";
 
-export function TerminalPane({
-  bridge,
-  workspacePath,
-  selectedAlias,
-  selectedThemeId,
-  activeCliSessionLines,
-  onStartTiendanubeAction
-}: {
+export type TerminalTab = {
+  id: string;
+  sessionId: string;
+  title: string;
+  cwd: string;
+  running: boolean;
+  exitCode: number | null;
+  kind: "shell" | TiendanubeCliAction;
+};
+
+export type TerminalPaneHandle = {
+  launchTiendanube: (action: TiendanubeCliAction) => Promise<void>;
+  sendCommand: (command: string) => Promise<void>;
+};
+
+export const TerminalPane = forwardRef<TerminalPaneHandle, {
   bridge: StudioBridge;
   workspacePath: string;
   selectedAlias: string;
   selectedThemeId: string;
-  activeCliSessionLines: string[];
-  onStartTiendanubeAction: (action: TiendanubeCliAction) => void;
-}) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const terminalRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
-  const sessionIdRef = useRef<string | null>(null);
-  const [ptySession, setPtySession] = useState<PtySessionInfo | null>(null);
+  selectedThemeTitle: string;
+  onSessionFinished?: (action: TerminalTab["kind"], exitCode: number | null) => void;
+  onRequestAction: (action: TiendanubeCliAction) => void;
+}>(function TerminalPane(
+  {
+    bridge,
+    workspacePath,
+    selectedAlias,
+    selectedThemeId,
+    selectedThemeTitle,
+    onSessionFinished,
+    onRequestAction
+  },
+  ref
+) {
+  const [tabs, setTabs] = useState<TerminalTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string>("");
   const [ptyError, setPtyError] = useState("");
 
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
+  const containerRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const instancesRef = useRef<Map<string, { term: Terminal; fit: FitAddon }>>(new Map());
+  const tabsRef = useRef<TerminalTab[]>([]);
+  const autoBootstrappedRef = useRef(false);
+  const finishedCallbackRef = useRef(onSessionFinished);
+
+  tabsRef.current = tabs;
+  finishedCallbackRef.current = onSessionFinished;
+
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null;
+
+  const fitTab = useCallback((tabId: string) => {
+    const instance = instancesRef.current.get(tabId);
+    const tab = tabsRef.current.find((item) => item.id === tabId);
+    if (!instance || !tab) return;
+    try {
+      instance.fit.fit();
+      if (tab.running) {
+        void bridge.ptyResize(tab.sessionId, instance.term.cols, instance.term.rows).catch(() => undefined);
+      }
+    } catch {
+      // Ignorar en entornos sin canvas como jsdom
+    }
+  }, [bridge]);
+
+  const mountTerminal = useCallback((tab: TerminalTab, element: HTMLDivElement | null) => {
+    if (!element) {
+      containerRefs.current.delete(tab.id);
+      return;
+    }
+    containerRefs.current.set(tab.id, element);
+    if (instancesRef.current.has(tab.id)) return;
 
     const term = new Terminal({
       cursorBlink: true,
-      fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-      fontSize: 12,
+      cursorStyle: "bar",
+      scrollback: 5000,
+      fontFamily: "JetBrains Mono, Fira Code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      fontSize: 13,
+      lineHeight: 1.35,
       theme: {
         background: "#050b12",
-        foreground: "#cde2f7",
-        cursor: "#2589ff",
-        selectionBackground: "rgba(37, 137, 255, 0.35)"
+        foreground: "#dce9f8",
+        cursor: "#3b9eff",
+        cursorAccent: "#050b12",
+        selectionBackground: "rgba(59, 158, 255, 0.3)",
+        black: "#0d1623",
+        red: "#ff7b72",
+        green: "#58d59b",
+        yellow: "#e8c26d",
+        blue: "#3b9eff",
+        magenta: "#c695ff",
+        cyan: "#66d9ef",
+        white: "#dce9f8",
+        brightBlack: "#556c86",
+        brightRed: "#ffa198",
+        brightGreen: "#7ee7b3",
+        brightYellow: "#f5d78c",
+        brightBlue: "#79c0ff",
+        brightMagenta: "#d9b8ff",
+        brightCyan: "#8be9fd",
+        brightWhite: "#ffffff"
       }
     });
+
     const fit = new FitAddon();
     term.loadAddon(fit);
 
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== "keydown") return true;
+      if (event.ctrlKey && event.shiftKey && event.code === "KeyC") {
+        const selection = term.getSelection();
+        if (selection) void navigator.clipboard?.writeText(selection).catch(() => undefined);
+        return false;
+      }
+      if (event.ctrlKey && event.shiftKey && event.code === "KeyV") {
+        void navigator.clipboard?.readText().then((text) => {
+          if (text) void bridge.ptyWrite(tab.sessionId, text).catch(() => undefined);
+        }).catch(() => undefined);
+        return false;
+      }
+      return true;
+    });
+
     try {
-      term.open(container);
+      term.open(element);
       fit.fit();
+      term.focus();
     } catch {
-      // jsdom en pruebas no implementa canvas completo
+      // jsdom en pruebas unitarias
     }
 
-    term.writeln("\x1b[34mTIENDANUBE CLI STUDIO · Terminal PTY\x1b[0m");
-    term.writeln("Usa los botones superiores para abrir una shell en el tema o ejecutar tiendanube.");
-
-    const disposableData = term.onData((data) => {
-      if (sessionIdRef.current) {
-        void bridge.ptyWrite(sessionIdRef.current, data).catch(() => undefined);
+    term.onData((data) => {
+      const current = tabsRef.current.find((item) => item.id === tab.id);
+      if (current?.running) {
+        void bridge.ptyWrite(current.sessionId, data).catch(() => undefined);
       }
     });
 
-    const onResize = () => {
-      try {
-        fit.fit();
-        if (sessionIdRef.current) {
-          void bridge.ptyResize(sessionIdRef.current, term.cols, term.rows).catch(() => undefined);
-        }
-      } catch {
-        // noop
-      }
-    };
-    window.addEventListener("resize", onResize);
+    instancesRef.current.set(tab.id, { term, fit });
+  }, [bridge]);
 
-    terminalRef.current = term;
-    fitRef.current = fit;
-
+  useEffect(() => {
     let unlisten: (() => void) | undefined;
     void bridge.onPtyOutput((event) => {
-      if (event.sessionId !== sessionIdRef.current) return;
-      if (event.chunk) term.write(event.chunk);
+      const target = tabsRef.current.find((item) => item.sessionId === event.sessionId);
+      if (!target) return;
+      const instance = instancesRef.current.get(target.id);
+      if (event.chunk && instance) {
+        instance.term.write(event.chunk);
+      }
       if (!event.running) {
-        setPtySession((current) => (current ? { ...current, running: false, exitCode: event.exitCode } : null));
+        setTabs((current) =>
+          current.map((item) =>
+            item.sessionId === event.sessionId
+              ? { ...item, running: false, exitCode: event.exitCode }
+              : item
+          )
+        );
+        finishedCallbackRef.current?.(target.kind, event.exitCode);
       }
     }).then((fn) => {
       unlisten = fn;
     });
 
     return () => {
-      window.removeEventListener("resize", onResize);
-      disposableData.dispose();
       unlisten?.();
-      term.dispose();
-      terminalRef.current = null;
-      fitRef.current = null;
     };
   }, [bridge]);
 
-  const startShell = async () => {
-    if (!workspacePath) {
-      setPtyError("Selecciona primero una tienda y plantilla para preparar la carpeta local.");
+  useEffect(() => {
+    const instances = instancesRef.current;
+    return () => {
+      for (const { term } of instances.values()) {
+        term.dispose();
+      }
+      instances.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!activeTab) return;
+    fitTab(activeTab.id);
+    const el = containerRefs.current.get(activeTab.id);
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => fitTab(activeTab.id));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeTab, fitTab]);
+
+  const openShellTab = useCallback(async (customCwd?: string) => {
+    const cwd = customCwd || workspacePath;
+    if (!cwd) {
+      setPtyError("Configura una carpeta raíz de workspace para abrir la terminal.");
       return;
     }
     setPtyError("");
     try {
-      const cols = terminalRef.current?.cols ?? 100;
-      const rows = terminalRef.current?.rows ?? 28;
-      const session = await bridge.ptyStart({
+      const info = await bridge.ptyStart({
         mode: "shell",
-        workspacePath,
-        cols,
-        rows
+        workspacePath: cwd,
+        cols: 110,
+        rows: 30
       });
-      sessionIdRef.current = session.sessionId;
-      setPtySession(session);
-      terminalRef.current?.clear();
-      terminalRef.current?.focus();
+      const label = selectedAlias && selectedThemeId
+        ? `${selectedAlias} · #${selectedThemeId}`
+        : info.title;
+      const newTab: TerminalTab = {
+        id: info.sessionId,
+        sessionId: info.sessionId,
+        title: label,
+        cwd: info.cwd,
+        running: info.running,
+        exitCode: info.exitCode,
+        kind: "shell"
+      };
+      setTabs((current) => [...current, newTab]);
+      setActiveTabId(newTab.id);
     } catch (error) {
       setPtyError(error instanceof Error ? error.message : "No se pudo abrir la terminal PTY");
     }
+  }, [bridge, selectedAlias, selectedThemeId, workspacePath]);
+
+  const launchTiendanube = useCallback(async (action: TiendanubeCliAction) => {
+    if (!workspacePath) {
+      setPtyError("Prepara una carpeta de trabajo antes de ejecutar Tiendanube CLI.");
+      return;
+    }
+    setPtyError("");
+    try {
+      const info = await bridge.ptyStart({
+        mode: "tiendanube",
+        workspacePath,
+        action,
+        themeId: action === "login" ? undefined : selectedThemeId || undefined,
+        alias: action === "login" ? undefined : selectedAlias || undefined,
+        cols: 110,
+        rows: 30
+      });
+      const newTab: TerminalTab = {
+        id: info.sessionId,
+        sessionId: info.sessionId,
+        title: `tiendanube ${action}`,
+        cwd: info.cwd,
+        running: info.running,
+        exitCode: info.exitCode,
+        kind: action
+      };
+      setTabs((current) => [...current, newTab]);
+      setActiveTabId(newTab.id);
+    } catch (error) {
+      setPtyError(error instanceof Error ? error.message : "No se pudo ejecutar Tiendanube CLI");
+    }
+  }, [bridge, selectedAlias, selectedThemeId, workspacePath]);
+
+  const sendCommand = useCallback(async (command: string) => {
+    if (activeTab?.running && activeTab.kind === "shell") {
+      await bridge.ptyWrite(activeTab.sessionId, `${command}\r`);
+      instancesRef.current.get(activeTab.id)?.term.focus();
+      return;
+    }
+    await openShellTab();
+  }, [activeTab, bridge, openShellTab]);
+
+  useImperativeHandle(ref, () => ({
+    launchTiendanube,
+    sendCommand
+  }), [launchTiendanube, sendCommand]);
+
+  useEffect(() => {
+    if (autoBootstrappedRef.current || !workspacePath) return;
+    autoBootstrappedRef.current = true;
+    void openShellTab(workspacePath);
+  }, [openShellTab, workspacePath]);
+
+  const closeTab = async (tab: TerminalTab) => {
+    if (tab.running) {
+      await bridge.ptyStop(tab.sessionId).catch(() => undefined);
+    }
+    instancesRef.current.get(tab.id)?.term.dispose();
+    instancesRef.current.delete(tab.id);
+    containerRefs.current.delete(tab.id);
+    setTabs((current) => {
+      const remaining = current.filter((item) => item.id !== tab.id);
+      if (activeTabId === tab.id) {
+        setActiveTabId(remaining[remaining.length - 1]?.id ?? "");
+      }
+      return remaining;
+    });
   };
 
-  const stopPty = async () => {
-    if (!ptySession) return;
-    try {
-      const stopped = await bridge.ptyStop(ptySession.sessionId);
-      setPtySession(stopped);
-    } catch (error) {
-      setPtyError(error instanceof Error ? error.message : "No se pudo detener la terminal");
+  const sendInterrupt = async () => {
+    if (!activeTab?.running) return;
+    await bridge.ptyWrite(activeTab.sessionId, "\x03").catch(() => undefined);
+    instancesRef.current.get(activeTab.id)?.term.focus();
+  };
+
+  const copySelection = async () => {
+    if (!activeTab) return;
+    const text = instancesRef.current.get(activeTab.id)?.term.getSelection();
+    if (text) await navigator.clipboard?.writeText(text).catch(() => undefined);
+  };
+
+  const pasteClipboard = async () => {
+    if (!activeTab?.running) return;
+    const text = await navigator.clipboard?.readText().catch(() => "");
+    if (text) {
+      await bridge.ptyWrite(activeTab.sessionId, text).catch(() => undefined);
+      instancesRef.current.get(activeTab.id)?.term.focus();
     }
   };
 
   return (
     <section className="pty-pane" aria-label="Terminal PTY Tiendanube">
-      <header className="pty-pane__toolbar">
-        <div>
-          <strong>Terminal interactiva</strong>
-          <span>{ptySession?.running ? `PTY activo · ${ptySession.title}` : workspacePath || "Sin workspace activo"}</span>
-        </div>
-        <div className="pty-pane__actions">
-          <button className="tn-btn tn-btn--primary" onClick={() => void startShell()} disabled={!workspacePath}>
-            Abrir shell en el tema
-          </button>
-          {ptySession?.running && (
-            <button className="tn-btn tn-btn--danger" onClick={() => void stopPty()}>
-              Detener PTY
-            </button>
-          )}
+      <div className="pty-tabs-bar">
+        <div className="pty-tabs-list" role="tablist" aria-label="Pestañas de terminal">
+          {tabs.map((tab) => (
+            <div
+              key={tab.id}
+              className={`pty-tab ${activeTab?.id === tab.id ? "is-active" : ""}`}
+            >
+              <button
+                role="tab"
+                aria-selected={activeTab?.id === tab.id}
+                onClick={() => {
+                  setActiveTabId(tab.id);
+                  requestAnimationFrame(() => instancesRef.current.get(tab.id)?.term.focus());
+                }}
+              >
+                <span className={`pty-dot ${tab.running ? "is-running" : ""}`} aria-hidden="true" />
+                <span>{tab.title}</span>
+              </button>
+              <button
+                className="pty-tab__close"
+                aria-label={`Cerrar ${tab.title}`}
+                onClick={() => void closeTab(tab)}
+              >
+                ×
+              </button>
+            </div>
+          ))}
           <button
-            className="tn-btn"
-            onClick={() => onStartTiendanubeAction("pull")}
+            className="pty-tab-add"
+            onClick={() => void openShellTab()}
+            disabled={!workspacePath}
+            title="Abrir nueva pestaña de terminal en el workspace activo"
+          >
+            + Nueva terminal
+          </button>
+        </div>
+
+        <div className="pty-quick-actions">
+          <button
+            className="tn-chip"
+            onClick={() => void sendCommand("tiendanube auth list")}
+            disabled={!workspacePath}
+          >
+            auth list
+          </button>
+          <button
+            className="tn-chip"
+            onClick={() => void sendCommand(`tiendanube theme list --alias ${selectedAlias}`)}
+            disabled={!selectedAlias}
+          >
+            theme list
+          </button>
+          <button
+            className="tn-chip tn-chip--accent"
+            onClick={() => onRequestAction("pull")}
             disabled={!selectedAlias || !selectedThemeId}
           >
             theme pull
           </button>
           <button
-            className="tn-btn"
-            onClick={() => onStartTiendanubeAction("watch")}
+            className="tn-chip tn-chip--accent"
+            onClick={() => onRequestAction("watch")}
             disabled={!selectedAlias || !selectedThemeId}
           >
             theme watch
           </button>
+          <button
+            className="tn-chip"
+            onClick={() => void copySelection()}
+            disabled={!activeTab}
+            title="Copiar selección (Ctrl+Shift+C)"
+          >
+            Copiar
+          </button>
+          <button
+            className="tn-chip"
+            onClick={() => void pasteClipboard()}
+            disabled={!activeTab?.running}
+            title="Pegar (Ctrl+Shift+V)"
+          >
+            Pegar
+          </button>
+          <button
+            className="tn-chip tn-chip--warn"
+            onClick={() => void sendInterrupt()}
+            disabled={!activeTab?.running}
+            title="Enviar Ctrl+C al proceso activo"
+          >
+            Ctrl+C
+          </button>
+          <button
+            className="tn-chip"
+            onClick={() => activeTab && instancesRef.current.get(activeTab.id)?.term.clear()}
+            disabled={!activeTab}
+          >
+            Limpiar
+          </button>
         </div>
-      </header>
+      </div>
+
+      <div className="pty-cwd-bar">
+        <span>
+          {selectedAlias ? `${selectedAlias}` : "sin tienda"}
+          {selectedThemeTitle ? ` / ${selectedThemeTitle} (#${selectedThemeId})` : ""}
+        </span>
+        <code>{activeTab?.cwd || workspacePath || "Preparando carpeta…"}</code>
+      </div>
 
       {ptyError && <p className="tn-inline-error" role="alert">{ptyError}</p>}
 
-      <div className="pty-pane__xterm" ref={containerRef} />
-
-      {activeCliSessionLines.length > 0 && (
-        <section className="pty-pane__cli-log" aria-label="Ultima salida de Tiendanube CLI">
-          <header>Última salida Tiendanube CLI</header>
-          <pre role="log" aria-live="polite">{activeCliSessionLines.slice(-40).join("\n")}</pre>
-        </section>
-      )}
+      <div className="pty-stage">
+        {tabs.length ? (
+          tabs.map((tab) => (
+            <div
+              key={tab.id}
+              className={`pty-instance ${activeTab?.id === tab.id ? "is-visible" : ""}`}
+            >
+              <div
+                className="pty-pane__xterm"
+                ref={(el) => mountTerminal(tab, el)}
+                onClick={() => instancesRef.current.get(tab.id)?.term.focus()}
+              />
+              {!tab.running && (
+                <div className="pty-exited-bar">
+                  <span>Proceso finalizado (código {tab.exitCode ?? 0})</span>
+                  <button className="tn-btn tn-btn--primary" onClick={() => void openShellTab(tab.cwd)}>
+                    Abrir nueva shell aquí
+                  </button>
+                </div>
+              )}
+            </div>
+          ))
+        ) : (
+          <div className="pty-empty">
+            <p>Preparando terminal PTY…</p>
+            <button className="tn-btn tn-btn--primary" onClick={() => void openShellTab()} disabled={!workspacePath}>
+              Iniciar terminal en {workspacePath || "workspace"}
+            </button>
+          </div>
+        )}
+      </div>
     </section>
   );
-}
+});

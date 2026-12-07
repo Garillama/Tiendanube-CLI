@@ -106,18 +106,7 @@ pub fn local_agent_binary_name(kind: LocalAgentKind) -> &'static str {
 }
 
 pub fn resolve_local_agent_binary(kind: LocalAgentKind) -> Option<PathBuf> {
-    let name = local_agent_binary_name(kind);
-    let mut directories = std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
-        .collect::<Vec<_>>();
-    if let Some(user_home) = std::env::var_os("HOME") {
-        directories.push(PathBuf::from(user_home).join(".local/bin"));
-    }
-    directories
-        .into_iter()
-        .map(|directory| directory.join(name))
-        .find(|candidate| candidate.is_file())
+    crate::config::resolve_binary(local_agent_binary_name(kind))
 }
 
 pub fn local_agent_auth_arguments(kind: LocalAgentKind) -> &'static [&'static str] {

@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -72,6 +73,56 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+pub fn user_bin_directories() -> Vec<PathBuf> {
+    let home = home_dir();
+    let mut dirs = Vec::new();
+    if let Some(path_var) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_var));
+    }
+    for extra in [
+        home.join(".local/bin"),
+        home.join(".local/share/pnpm"),
+        home.join(".npm-global/bin"),
+        home.join(".cargo/bin"),
+        home.join(".fnm/aliases/default/bin"),
+        home.join(".volta/bin"),
+        home.join(".local/share/mise/shims"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/usr/bin"),
+    ] {
+        if !dirs.contains(&extra) {
+            dirs.push(extra);
+        }
+    }
+    dirs
+}
+
+pub fn enriched_path_env() -> OsString {
+    std::env::join_paths(user_bin_directories())
+        .unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+}
+
+pub fn resolve_binary(name: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let candidates = [
+        format!("{name}.exe"),
+        format!("{name}.cmd"),
+        name.to_owned(),
+    ];
+    #[cfg(not(target_os = "windows"))]
+    let candidates = [name.to_owned()];
+
+    for dir in user_bin_directories() {
+        for candidate_name in &candidates {
+            let full = dir.join(candidate_name);
+            if full.is_file() {
+                return Some(full);
+            }
+        }
+    }
+    None
+}
+
 pub fn default_data_dir() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
         return PathBuf::from(xdg).join("tiendanube-cli-studio");
@@ -110,11 +161,14 @@ pub fn load_local_config() -> Result<LocalConfig, String> {
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join("tiendanube-workspaces"));
 
-    let tiendanube_cli_bin = std::env::var("TIENDANUBE_CLI_BIN")
+    let explicit_cli = std::env::var("TIENDANUBE_CLI_BIN")
         .ok()
         .filter(|value| !value.trim().is_empty())
         .or_else(|| values.get("TIENDANUBE_CLI_BIN").cloned())
-        .map(PathBuf::from)
+        .map(PathBuf::from);
+
+    let tiendanube_cli_bin = explicit_cli
+        .or_else(|| resolve_binary("tiendanube"))
         .unwrap_or_else(|| PathBuf::from("tiendanube"));
 
     Ok(LocalConfig {
@@ -143,5 +197,11 @@ mod tests {
             values.get("TIENDANUBE_CLI_BIN").map(String::as_str),
             Some("/usr/local/bin/tiendanube")
         );
+    }
+
+    #[test]
+    fn includes_local_bin_in_user_bin_directories() {
+        let dirs = user_bin_directories();
+        assert!(dirs.iter().any(|path| path.ends_with(".local/bin")));
     }
 }

@@ -8,7 +8,7 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, State};
 
-use crate::config::load_local_config;
+use crate::config::{enriched_path_env, load_local_config};
 use crate::storage::StorageState;
 use crate::tiendanube::{
     login_arguments, new_session_id, theme_arguments, tiendanube_cli_status_blocking,
@@ -103,13 +103,23 @@ pub fn pty_start(
     let cols = request.cols.unwrap_or(100).clamp(20, 400);
     let rows = request.rows.unwrap_or(28).clamp(8, 160);
 
-    let (mut command, title) = match request.mode {
+    let (command, title) = match request.mode {
         PtyLaunchMode::Shell => {
             let shell = default_shell_program();
             let mut cmd = CommandBuilder::new(&shell);
             cmd.cwd(&cwd);
             cmd.env("TERM", "xterm-256color");
-            (cmd, format!("Terminal · {}", cwd.display()))
+            cmd.env("COLORTERM", "truecolor");
+            cmd.env("PATH", enriched_path_env());
+            (
+                cmd,
+                format!(
+                    "shell · {}",
+                    cwd.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("workspace")
+                ),
+            )
         }
         PtyLaunchMode::Tiendanube => {
             let action = request.action.ok_or("tiendanube_action_required")?;
@@ -131,11 +141,11 @@ pub fn pty_start(
             cmd.args(&args);
             cmd.cwd(&cwd);
             cmd.env("TERM", "xterm-256color");
+            cmd.env("COLORTERM", "truecolor");
+            cmd.env("PATH", enriched_path_env());
             (cmd, format!("tiendanube {}", args.join(" ")))
         }
     };
-
-    let _ = &mut command;
 
     let pty_system = native_pty_system();
     let pair = pty_system
