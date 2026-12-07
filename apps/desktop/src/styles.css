@@ -198,6 +198,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   font-size: 12px;
 }
 .inline-alert--warn { background: var(--warn-soft); color: #f6cf78; border-color: rgba(245, 185, 66, 0.25); }
+.inline-alert--action { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .inline-alert--error { background: var(--danger-soft); color: var(--danger); border-color: rgba(255, 123, 114, 0.25); }
 .inline-alert--ok { background: var(--ok-soft); color: var(--ok); border-color: rgba(52, 211, 153, 0.25); }
 

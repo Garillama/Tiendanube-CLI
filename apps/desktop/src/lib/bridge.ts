@@ -138,6 +138,7 @@ export type StudioBridge = {
   cliStatus(): Promise<TiendanubeCliStatus>;
   stores(): Promise<TiendanubeStore[]>;
   themes(alias: string): Promise<TiendanubeTheme[]>;
+  localThemes?(alias: string): Promise<TiendanubeTheme[]>;
   openPartnerPortal(): Promise<void>;
   workspaceRootGet(): Promise<string>;
   workspaceRootSet(path: string): Promise<string>;
@@ -178,6 +179,7 @@ export const nativeBridge: StudioBridge = {
   cliStatus: () => invoke("tiendanube_cli_status"),
   stores: () => invoke("tiendanube_cli_stores"),
   themes: (alias) => invoke("tiendanube_cli_themes", { alias }),
+  localThemes: (alias) => invoke("tiendanube_local_themes", { alias }),
   openPartnerPortal: () => invoke("tiendanube_open_partner_portal"),
   workspaceRootGet: () => invoke("workspace_root_get"),
   workspaceRootSet: (path) => invoke("workspace_root_set", { path }),

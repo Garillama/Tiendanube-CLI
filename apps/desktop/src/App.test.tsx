@@ -15,6 +15,9 @@ function createMockBridge(): StudioBridge {
       { id: "456", title: "Ipanema Principal", baseTheme: "ipanema", variant: "base", version: "3.0.0", themeType: "sections", productive: true, forked: false, archived: false, sectionable: true },
       { id: "789", title: "Borrador Promo", baseTheme: "ipanema", variant: "base", version: "3.0.0", themeType: "sections", productive: false, forked: true, archived: false, sectionable: true }
     ]),
+    localThemes: vi.fn().mockResolvedValue([
+      { id: "456", title: "Local #456", baseTheme: "local", variant: null, version: "1.7.0", themeType: "sections", productive: false, forked: true, archived: false, sectionable: true }
+    ]),
     openPartnerPortal: vi.fn().mockResolvedValue(undefined),
     workspaceRootGet: vi.fn().mockResolvedValue("/home/dev/tiendanube-workspaces"),
     workspaceRootSet: vi.fn().mockResolvedValue("/home/dev/tiendanube-workspaces"),
@@ -119,5 +122,15 @@ describe("Tiendanube CLI Studio", () => {
 
     await user.click(screen.getByRole("button", { name: /Comandos/i }));
     expect(screen.getByRole("dialog", { name: "Paleta de comandos" })).toBeInTheDocument();
+  });
+
+  it("muestra plantillas locales y boton de reconexion cuando el token expira (401)", async () => {
+    const bridge = createMockBridge();
+    bridge.themes = vi.fn().mockRejectedValue(new Error("cli_auth_expired"));
+    render(<App bridge={bridge} />);
+
+    expect(await screen.findByText(/La sesión de/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Reconectar mi-tienda/i })).toBeInTheDocument();
+    expect((await screen.findAllByText("Local #456")).length).toBeGreaterThan(0);
   });
 });

@@ -300,12 +300,69 @@ fn run_cli_json(binary: &Path, arguments: &[String], error_code: &str) -> Result
         .output()
         .map_err(|_| "tiendanube_cli_unavailable")?;
     if !output.status.success() {
+        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+        let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+        let combined = format!("{stderr}\n{stdout}");
+        if combined.contains("401")
+            || combined.contains("Unauthorized")
+            || combined.contains("Invalid access token")
+        {
+            return Err("cli_auth_expired".into());
+        }
         return Err(error_code.into());
     }
     if output.stdout.len() > MAX_CLI_JSON_BYTES {
         return Err("cli_json_too_large".into());
     }
     serde_json::from_slice(&output.stdout).map_err(|_| error_code.into())
+}
+
+#[tauri::command]
+pub fn tiendanube_local_themes(
+    alias: String,
+    storage: State<'_, StorageState>,
+) -> Result<Vec<TiendanubeTheme>, String> {
+    validate_alias(Some(&alias))?;
+    let root = resolve_workspace_root(&storage)?;
+    let alias_dir = root.join(&alias);
+    if !alias_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut results = Vec::new();
+    let entries = fs::read_dir(&alias_dir).map_err(|_| "workspace_files_unavailable")?;
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(theme_id) = name.strip_prefix("theme-") {
+            if validate_theme_id(Some(theme_id)).is_err() || !entry.path().is_dir() {
+                continue;
+            }
+            let manifest_path = entry.path().join("manifest.json");
+            let manifest = fs::read(&manifest_path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            let version = manifest
+                .as_ref()
+                .and_then(|v| value_as_string(v.get("theme_version")));
+            let forked = manifest
+                .as_ref()
+                .and_then(|v| v.get("forked").and_then(Value::as_bool))
+                .unwrap_or(false);
+            results.push(TiendanubeTheme {
+                id: theme_id.to_owned(),
+                title: format!("Local #{theme_id}"),
+                base_theme: Some("local".into()),
+                variant: None,
+                version,
+                theme_type: Some("sections".into()),
+                productive: false,
+                forked,
+                archived: false,
+                sectionable: true,
+            });
+        }
+    }
+    results.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(results)
 }
 
 pub fn strip_ansi(input: &str) -> String {

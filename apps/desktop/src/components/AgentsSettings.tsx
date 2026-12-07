@@ -347,8 +347,11 @@ export function AgentsSettings({
                     </small>
                   </div>
                   <div>
-                    <button className="btn-ghost" onClick={() => void toggleProfile(profile)}>
+                    <span className={`status-tag ${profile.enabled ? "is-ok" : ""}`}>
                       {profile.enabled ? "Activo" : "Inactivo"}
+                    </span>
+                    <button className="btn-ghost" onClick={() => void toggleProfile(profile)}>
+                      {profile.enabled ? "Desactivar" : "Activar"}
                     </button>
                     <button className="btn-danger" onClick={() => void deleteProfile(profile.id)}>
                       Eliminar

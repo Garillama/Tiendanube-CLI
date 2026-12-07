@@ -59,6 +59,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
   const [themeWorkspacePath, setThemeWorkspacePath] = useState("");
 
   const [pendingAction, setPendingAction] = useState<TiendanubeCliAction | null>(null);
+  const [authExpiredAlias, setAuthExpiredAlias] = useState("");
   const [cliError, setCliError] = useState("");
 
   const [files, setFiles] = useState<WorkspaceFileEntry[]>([]);
@@ -173,6 +174,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
     let active = true;
     setThemesLoading(true);
     setCliError("");
+    setAuthExpiredAlias("");
     void bridge.themes(selectedAlias).then((list) => {
       if (!active) return;
       setThemes(list);
@@ -181,8 +183,20 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
           ? current
           : list.find((item) => item.productive)?.id || list[0]?.id || ""
       );
-    }).catch((error) => {
-      if (active) setCliError(error instanceof Error ? error.message : "No se pudieron listar las plantillas");
+    }).catch(async (error) => {
+      if (!active) return;
+      const code = error instanceof Error ? error.message : String(error);
+      if (code === "cli_auth_expired") {
+        setAuthExpiredAlias(selectedAlias);
+      } else {
+        setCliError(code || "No se pudieron listar las plantillas");
+      }
+      const fallback = await bridge.localThemes?.(selectedAlias).catch(() => []) ?? [];
+      if (!active) return;
+      setThemes(fallback);
+      setSelectedThemeId((current) =>
+        fallback.some((item) => item.id === current) ? current : fallback[0]?.id || ""
+      );
     }).finally(() => {
       if (active) {
         setThemesLoading(false);
@@ -214,14 +228,10 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
   }, [bridge, refreshWorkspaceInspector, selectedAlias, selectedThemeId, workspaceRoot]);
 
   useEffect(() => {
-    if (!selectedAlias || !selectedThemeId) {
-      setSessions([]);
-      setActiveSessionId("");
-      setMessages([]);
-      return;
-    }
+    const chatAlias = selectedAlias || "local";
+    const chatThemeId = selectedThemeId || "local";
     let active = true;
-    void bridge.chatSessionsList(selectedAlias, selectedThemeId).then((list) => {
+    void bridge.chatSessionsList(chatAlias, chatThemeId).then((list) => {
       if (!active) return;
       setSessions(list);
       setActiveSessionId((current) => (list.some((s) => s.id === current) ? current : list[0]?.id ?? ""));
@@ -316,12 +326,14 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
   }, [refreshWorkspaceInspector, themeWorkspacePath]);
 
   const createNewSession = useCallback(async () => {
-    if (!selectedAlias || !selectedTheme) return;
+    const chatAlias = selectedAlias || "local";
+    const chatThemeId = selectedTheme?.id || "local";
+    const chatThemeTitle = selectedTheme?.title || "Workspace local";
     const created = await bridge.chatSessionCreate({
-      alias: selectedAlias,
-      themeId: selectedTheme.id,
-      themeTitle: selectedTheme.title,
-      title: `Sesión ${sessions.length + 1} · ${selectedTheme.title}`,
+      alias: chatAlias,
+      themeId: chatThemeId,
+      themeTitle: chatThemeTitle,
+      title: `Sesión ${sessions.length + 1} · ${chatThemeTitle}`,
       profileId: activeProfile?.id ?? null
     });
     setSessions((current) => [created, ...current]);
@@ -332,7 +344,10 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
 
   const sendChatPrompt = async () => {
     const text = prompt.trim();
-    if (!text || sending || !selectedAlias || !selectedTheme || !activeProfile) return;
+    if (!text || sending || !activeProfile) return;
+    const chatAlias = selectedAlias || "local";
+    const chatThemeId = selectedTheme?.id || "local";
+    const chatThemeTitle = selectedTheme?.title || "Workspace local";
     setSending(true);
     setChatError("");
     setPrompt("");
@@ -349,9 +364,9 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
       let targetSessionId = activeSessionId;
       if (!targetSessionId) {
         const created = await bridge.chatSessionCreate({
-          alias: selectedAlias,
-          themeId: selectedTheme.id,
-          themeTitle: selectedTheme.title,
+          alias: chatAlias,
+          themeId: chatThemeId,
+          themeTitle: chatThemeTitle,
           title: text.slice(0, 56),
           profileId: activeProfile.id
         });
@@ -365,11 +380,11 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
         sessionId: targetSessionId,
         profileId: activeProfile.id,
         prompt: text,
-        workspacePath: themeWorkspacePath || undefined,
-        storeAlias: selectedAlias,
-        themeId: selectedTheme.id,
-        themeTitle: selectedTheme.title,
-        themeProductive: selectedTheme.productive
+        workspacePath: themeWorkspacePath || workspaceRoot || undefined,
+        storeAlias: chatAlias,
+        themeId: chatThemeId,
+        themeTitle: chatThemeTitle,
+        themeProductive: selectedTheme?.productive ?? false
       });
       setMessages(updated);
       if (themeWorkspacePath) void refreshWorkspaceInspector(themeWorkspacePath);
@@ -659,6 +674,23 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
         )}
 
         <main className="studio-stage">
+          {authExpiredAlias && (
+            <div className="inline-alert inline-alert--warn inline-alert--action" role="status">
+              <span>
+                La sesión de <strong>{authExpiredAlias}</strong> expiró (401). Reconéctala para ver
+                todas tus plantillas remotas.
+              </span>
+              <button
+                className="btn-primary"
+                onClick={() => {
+                  setMode("terminal");
+                  void terminalRef.current?.sendCommand(`tiendanube auth login --no-link --alias ${authExpiredAlias}`);
+                }}
+              >
+                Reconectar {authExpiredAlias}
+              </button>
+            </div>
+          )}
           {cliError && <p className="inline-alert inline-alert--error" role="alert">{cliError}</p>}
 
           {mode === "agents" ? (
@@ -741,9 +773,19 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
                           </option>
                         ))}
                       </select>
-                      <button type="button" className="text-link" onClick={() => setMode("agents")}>
-                        Configurar modelos
-                      </button>
+                      {!enabledProfiles.length && profiles.length > 0 ? (
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          onClick={() => void bridge.modelProfileToggle(profiles[0].id, true).then(loadProfiles)}
+                        >
+                          Activar {profiles[0].label}
+                        </button>
+                      ) : (
+                        <button type="button" className="text-link" onClick={() => setMode("agents")}>
+                          Configurar modelos
+                        </button>
+                      )}
                     </div>
 
                     <textarea
@@ -761,10 +803,10 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
                     />
 
                     <footer>
-                      <span>{themeWorkspacePath || "workspace pendiente"}</span>
+                      <span>{themeWorkspacePath || workspaceRoot || "workspace pendiente"}</span>
                       <button
                         className="btn-primary"
-                        disabled={sending || !prompt.trim() || !selectedAlias || !selectedTheme || !activeProfile}
+                        disabled={sending || !prompt.trim() || !activeProfile}
                       >
                         <Icon name="send" />
                         <span>{sending ? "Ejecutando…" : "Enviar"}</span>

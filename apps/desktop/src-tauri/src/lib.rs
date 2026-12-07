@@ -17,7 +17,7 @@ use storage::{ChatMessage, ChatSession, CreateModelProfileRequest, ModelProfile,
 use tauri::State;
 use tiendanube::{
     tiendanube_cli_input, tiendanube_cli_poll, tiendanube_cli_start, tiendanube_cli_status,
-    tiendanube_cli_stop, tiendanube_cli_stores, tiendanube_cli_themes,
+    tiendanube_cli_stop, tiendanube_cli_stores, tiendanube_cli_themes, tiendanube_local_themes,
     tiendanube_open_partner_portal, tiendanube_prepare_theme_workspace, TiendanubeCliState,
 };
 use workspace::{
@@ -183,6 +183,7 @@ pub fn run() {
             tiendanube_cli_status,
             tiendanube_cli_stores,
             tiendanube_cli_themes,
+            tiendanube_local_themes,
             tiendanube_open_partner_portal,
             tiendanube_prepare_theme_workspace,
             tiendanube_cli_start,
