@@ -310,3 +310,60 @@ pub fn pty_stop(session_id: String, state: State<'_, PtyState>) -> Result<PtySes
         exit_code: status.map(|value| value.exit_code() as i32),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn spawns_default_shell_in_pty_and_receives_output() {
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("openpty");
+        let shell = default_shell_program();
+        let mut cmd = CommandBuilder::new(&shell);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        cmd.env("PATH", enriched_path_env());
+        let mut child = pair.slave.spawn_command(cmd).expect("spawn");
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().expect("reader");
+        let writer = pair.master.take_writer().expect("writer");
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                    }
+                }
+            }
+        });
+        thread::sleep(Duration::from_millis(800));
+        let mut collected = String::new();
+        while let Ok(chunk) = rx.try_recv() {
+            collected.push_str(&chunk);
+        }
+        drop(writer);
+        let _ = child.kill();
+        let _ = child.wait();
+        eprintln!(
+            "SHELL={shell} INITIAL_LEN={} SAMPLE={:?}",
+            collected.len(),
+            &collected.chars().take(200).collect::<String>()
+        );
+        assert!(
+            !collected.is_empty(),
+            "shell={shell} produced no initial prompt"
+        );
+    }
+}

@@ -45,6 +45,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
 ) {
   const [tabs, setTabs] = useState<TerminalTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string>("");
+  const [listenerReady, setListenerReady] = useState(false);
   const [ptyError, setPtyError] = useState("");
 
   const containerRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -118,6 +119,10 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
     const fit = new FitAddon();
     term.loadAddon(fit);
 
+    term.onData((data) => {
+      void bridge.ptyWrite(tab.sessionId, data).catch(() => undefined);
+    });
+
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
       if (event.ctrlKey && event.shiftKey && event.code === "KeyC") {
@@ -149,17 +154,11 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
       // jsdom
     }
 
-    term.onData((data) => {
-      const current = tabsRef.current.find((item) => item.id === tab.id);
-      if (current?.running) {
-        void bridge.ptyWrite(current.sessionId, data).catch(() => undefined);
-      }
-    });
-
     instancesRef.current.set(tab.id, { term, fit });
   }, [bridge]);
 
   useEffect(() => {
+    let active = true;
     let unlisten: (() => void) | undefined;
     void bridge.onPtyOutput((event) => {
       const target = tabsRef.current.find((item) => item.sessionId === event.sessionId);
@@ -184,10 +183,18 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
         finishedCallbackRef.current?.(target.kind, event.exitCode);
       }
     }).then((fn) => {
+      if (!active) {
+        fn();
+        return;
+      }
       unlisten = fn;
+      setListenerReady(true);
+    }).catch(() => {
+      if (active) setListenerReady(true);
     });
 
     return () => {
+      active = false;
       unlisten?.();
     };
   }, [bridge]);
@@ -216,7 +223,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
     const cwd = customCwd || workspacePath;
     if (!cwd) {
       setPtyError("Configura una carpeta raíz de workspace para iniciar la terminal.");
-      return;
+      return null;
     }
     setPtyError("");
     try {
@@ -240,8 +247,10 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
       };
       setTabs((current) => [...current, newTab]);
       setActiveTabId(newTab.id);
+      return newTab;
     } catch (error) {
       setPtyError(error instanceof Error ? error.message : "No se pudo abrir la terminal PTY");
+      return null;
     }
   }, [bridge, selectedAlias, selectedThemeId, workspacePath]);
 
@@ -283,20 +292,30 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
       instancesRef.current.get(activeTab.id)?.term.focus();
       return;
     }
-    await openShellTab();
+    const existingShell = tabsRef.current.find((tab) => tab.running && tab.kind === "shell");
+    if (existingShell) {
+      setActiveTabId(existingShell.id);
+      await bridge.ptyWrite(existingShell.sessionId, `${command}\r`);
+      requestAnimationFrame(() => instancesRef.current.get(existingShell.id)?.term.focus());
+      return;
+    }
+    const created = await openShellTab();
+    if (created) {
+      await bridge.ptyWrite(created.sessionId, `${command}\r`);
+    }
   }, [activeTab, bridge, openShellTab]);
 
   useImperativeHandle(ref, () => ({
     launchTiendanube,
-    openShell: () => openShellTab(),
+    openShell: async () => { await openShellTab(); },
     sendCommand
   }), [launchTiendanube, openShellTab, sendCommand]);
 
   useEffect(() => {
-    if (autoBootstrappedRef.current || !autoStartReady || !workspacePath) return;
+    if (autoBootstrappedRef.current || !listenerReady || !autoStartReady || !workspacePath) return;
     autoBootstrappedRef.current = true;
     void openShellTab(workspacePath);
-  }, [autoStartReady, openShellTab, workspacePath]);
+  }, [autoStartReady, listenerReady, openShellTab, workspacePath]);
 
   const closeTab = async (tab: TerminalTab) => {
     if (tab.running) {
@@ -334,6 +353,8 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
       instancesRef.current.get(activeTab.id)?.term.focus();
     }
   };
+
+  const cwdOutOfSync = Boolean(activeTab?.running && activeTab.kind === "shell" && workspacePath && activeTab.cwd !== workspacePath);
 
   return (
     <section className="pty-shell" aria-label="Terminal PTY Tiendanube">
@@ -373,6 +394,15 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
         </div>
 
         <div className="pty-tools">
+          {cwdOutOfSync && (
+            <button
+              className="cmd-chip cmd-chip--accent"
+              onClick={() => void sendCommand(`cd "${workspacePath}"`)}
+              title={`Cambiar shell actual a ${workspacePath}`}
+            >
+              cd al tema
+            </button>
+          )}
           <button
             className="icon-btn"
             onClick={() => void copySelection()}

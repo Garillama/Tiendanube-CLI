@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { WorkspaceFileContent, WorkspaceFileEntry, WorkspaceGitStatus } from "../lib/bridge";
+import type { WorkspaceFileEntry, WorkspaceGitStatus } from "../lib/bridge";
 import { Icon } from "./Icons";
 
 function extensionBadge(path: string, isDirectory: boolean) {
@@ -38,20 +38,18 @@ function ColoredDiff({ diff }: { diff: string }) {
 
 export function InspectorPane({
   files,
-  previewFile,
+  activeFilePath,
   gitStatus,
   themeWorkspacePath,
   onSelectFile,
-  onClosePreview,
   onInitGit,
   onRefresh
 }: {
   files: WorkspaceFileEntry[];
-  previewFile: WorkspaceFileContent | null;
+  activeFilePath: string | null;
   gitStatus: WorkspaceGitStatus | null;
   themeWorkspacePath: string;
   onSelectFile: (entry: WorkspaceFileEntry) => void;
-  onClosePreview: () => void;
   onInitGit: () => void;
   onRefresh: () => void;
 }) {
@@ -103,16 +101,20 @@ export function InspectorPane({
           <ul className="file-tree">
             {visibleFiles.map((entry) => {
               const badge = extensionBadge(entry.path, entry.isDirectory);
-              const active = previewFile?.path === entry.path;
+              const active = activeFilePath === entry.path;
+              const depth = Math.max(0, entry.path.split("/").length - 1);
+              const fileName = entry.path.split("/").pop() ?? entry.path;
               return (
                 <li key={entry.path}>
                   <button
                     className={`${entry.isDirectory ? "is-dir" : ""} ${active ? "is-selected" : ""}`.trim()}
+                    style={{ paddingLeft: `${8 + depth * 12}px` }}
                     onClick={() => onSelectFile(entry)}
                     disabled={entry.isDirectory}
+                    title={entry.path}
                   >
                     <Icon name={entry.isDirectory ? "folder" : "file"} />
-                    <span className="file-tree__path">{entry.path}</span>
+                    <span className="file-tree__path">{fileName}</span>
                     {badge && <em className={`ext-badge ext-badge--${badge.tone}`}>{badge.label}</em>}
                   </button>
                 </li>
@@ -126,25 +128,6 @@ export function InspectorPane({
               </li>
             )}
           </ul>
-
-          {previewFile && (
-            <section className="code-preview" aria-label={`Vista previa ${previewFile.path}`}>
-              <header>
-                <span>{previewFile.path}</span>
-                <button className="icon-btn" onClick={onClosePreview} aria-label="Cerrar vista previa">
-                  <Icon name="close" />
-                </button>
-              </header>
-              <div className="code-preview__lines">
-                {previewFile.content.split("\n").map((line, index) => (
-                  <div key={index} className="code-line">
-                    <b>{index + 1}</b>
-                    <code>{line || " "}</code>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
         </div>
       ) : (
         <div className="inspector-body">

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { TiendanubeLogo } from "./TiendanubeLogo";
 import { AgentsSettings } from "./components/AgentsSettings";
+import { CodeViewerPane } from "./components/CodeViewerPane";
 import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
 import { Icon } from "./components/Icons";
 import { InspectorPane } from "./components/InspectorPane";
@@ -62,6 +63,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
 
   const [files, setFiles] = useState<WorkspaceFileEntry[]>([]);
   const [previewFile, setPreviewFile] = useState<WorkspaceFileContent | null>(null);
+  const [codeExpanded, setCodeExpanded] = useState(false);
   const [gitStatus, setGitStatus] = useState<WorkspaceGitStatus | null>(null);
 
   const [profiles, setProfiles] = useState<ModelProfile[]>([]);
@@ -268,8 +270,18 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
       return;
     }
     setMode((prev) => (prev === "split" ? "split" : "terminal"));
+    if (action === "pull" || action === "fork") {
+      if (!themeWorkspacePath || !selectedThemeId || !selectedAlias) return;
+      const command = `cd "${themeWorkspacePath}" && tiendanube --yes theme ${action} --theme-id ${selectedThemeId} --alias ${selectedAlias}`;
+      await terminalRef.current?.sendCommand(command);
+      if (action === "pull") {
+        window.setTimeout(() => void refreshWorkspaceInspector(themeWorkspacePath), 3000);
+        window.setTimeout(() => void refreshWorkspaceInspector(themeWorkspacePath), 7000);
+      }
+      return;
+    }
     await terminalRef.current?.launchTiendanube(action);
-  }, [selectedTheme]);
+  }, [refreshWorkspaceInspector, selectedAlias, selectedTheme, selectedThemeId, themeWorkspacePath]);
 
   const requestCliAction = useCallback((action: TiendanubeCliAction) => {
     if (action === "login") {
@@ -639,17 +651,30 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
           ) : (
             <div className={`stage-panes ${mode === "split" ? "is-split" : ""}`}>
               <div className={`stage-pane ${terminalVisible ? "is-shown" : ""}`}>
-                <TerminalPane
-                  ref={terminalRef}
-                  bridge={bridge}
-                  workspacePath={themeWorkspacePath || workspaceRoot}
-                  autoStartReady={terminalAutoStartReady}
-                  selectedAlias={selectedAlias}
-                  selectedThemeId={selectedThemeId}
-                  selectedThemeTitle={selectedTheme?.title ?? ""}
-                  onSessionFinished={handlePtyFinished}
-                  onRequestAction={requestCliAction}
-                />
+                {previewFile && (
+                  <CodeViewerPane
+                    file={previewFile}
+                    expanded={codeExpanded}
+                    onToggleExpand={() => setCodeExpanded((v) => !v)}
+                    onClose={() => {
+                      setPreviewFile(null);
+                      setCodeExpanded(false);
+                    }}
+                  />
+                )}
+                <div className={`terminal-host ${previewFile && codeExpanded ? "is-hidden" : ""}`}>
+                  <TerminalPane
+                    ref={terminalRef}
+                    bridge={bridge}
+                    workspacePath={themeWorkspacePath || workspaceRoot}
+                    autoStartReady={terminalAutoStartReady}
+                    selectedAlias={selectedAlias}
+                    selectedThemeId={selectedThemeId}
+                    selectedThemeTitle={selectedTheme?.title ?? ""}
+                    onSessionFinished={handlePtyFinished}
+                    onRequestAction={requestCliAction}
+                  />
+                </div>
               </div>
 
               {chatVisible && (
@@ -725,11 +750,10 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
         {showInspector && (
           <InspectorPane
             files={files}
-            previewFile={previewFile}
+            activeFilePath={previewFile?.path ?? null}
             gitStatus={gitStatus}
             themeWorkspacePath={themeWorkspacePath}
             onSelectFile={(entry) => void openFilePreview(entry)}
-            onClosePreview={() => setPreviewFile(null)}
             onInitGit={() => void initLocalGit()}
             onRefresh={() => themeWorkspacePath && void refreshWorkspaceInspector(themeWorkspacePath)}
           />

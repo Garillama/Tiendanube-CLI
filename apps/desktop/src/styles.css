@@ -357,6 +357,58 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .stage-panes.is-split { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.85fr); }
 .stage-pane { display: none; flex: 1; min-width: 0; min-height: 0; flex-direction: column; }
 .stage-pane.is-shown { display: flex; }
+.terminal-host { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.terminal-host.is-hidden { display: none; }
+
+.code-stage {
+  display: flex;
+  flex-direction: column;
+  height: 54%;
+  min-height: 180px;
+  border-bottom: 1px solid var(--hairline-strong);
+  background: var(--bg-terminal);
+}
+.code-stage.is-expanded {
+  height: 100%;
+  border-bottom: 0;
+}
+.code-stage__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+}
+.code-stage__file { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.code-stage__file strong { font: 500 12px ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-stage__file small { color: var(--muted-2); font: 11px ui-monospace, monospace; white-space: nowrap; }
+.code-stage__actions { display: flex; align-items: center; gap: 6px; }
+.code-stage__actions .tn-chip { display: inline-flex; align-items: center; gap: 5px; }
+.code-stage__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 0;
+  font: 12px/1.55 JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.code-stage__line {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  padding: 0 16px 0 0;
+}
+.code-stage__line:hover { background: rgba(255, 255, 255, 0.025); }
+.code-stage__line b {
+  padding-right: 14px;
+  text-align: right;
+  color: var(--muted-2);
+  font-weight: 400;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.code-stage__line code { white-space: pre-wrap; overflow-wrap: anywhere; color: #dbe6f5; }
 
 /* Terminal PTY */
 .pty-shell {

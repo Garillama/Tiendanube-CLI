@@ -1,7 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-local-only",
-  "description": "Ventana principal sin plugins de shell arbitrario o filesystem abierto.",
+  "description": "Ventana principal con eventos locales y controles de ventana, sin plugins de shell arbitrario o filesystem abierto.",
   "windows": ["main"],
-  "permissions": []
+  "permissions": [
+    "core:event:default",
+    "core:window:default"
+  ]
 }

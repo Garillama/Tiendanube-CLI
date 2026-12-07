@@ -70,7 +70,7 @@ describe("Tiendanube CLI Studio", () => {
     const bridge = createMockBridge();
     render(<App bridge={bridge} />);
 
-    expect(await screen.findByText("templates/home.tpl")).toBeInTheDocument();
+    expect(await screen.findByText("home.tpl")).toBeInTheDocument();
     expect(screen.getAllByText("LIVE").length).toBeGreaterThan(0);
     expect(screen.getAllByText("NO LIVE").length).toBeGreaterThan(0);
 
@@ -93,23 +93,28 @@ describe("Tiendanube CLI Studio", () => {
     });
   });
 
-  it("exige confirmacion humana antes de lanzar theme pull en PTY y abre paleta Ctrl+K", async () => {
+  it("exige confirmacion humana antes de ejecutar theme pull en la shell activa y abre codigo amplio", async () => {
     const user = userEvent.setup();
     const bridge = createMockBridge();
     render(<App bridge={bridge} />);
 
-    expect(await screen.findByText("templates/home.tpl")).toBeInTheDocument();
+    expect(await screen.findByText("home.tpl")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(bridge.ptyStart).toHaveBeenCalledWith(expect.objectContaining({ mode: "shell" }));
+    });
+
+    await user.click(screen.getByRole("button", { name: /home\.tpl/i }));
+    expect(await screen.findByText("<h1>Hola</h1>")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Descargar plantilla/i }));
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Confirmar acción" }));
     await waitFor(() => {
-      expect(bridge.ptyStart).toHaveBeenCalledWith(expect.objectContaining({
-        mode: "tiendanube",
-        action: "pull",
-        themeId: "456"
-      }));
+      expect(bridge.ptyWrite).toHaveBeenCalledWith(
+        "pty-shell-1",
+        expect.stringContaining("tiendanube --yes theme pull --theme-id 456 --alias mi-tienda")
+      );
     });
 
     await user.click(screen.getByRole("button", { name: /Comandos/i }));
