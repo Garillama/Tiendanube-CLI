@@ -337,6 +337,7 @@ pub fn tiendanube_local_themes(
                 continue;
             }
             let manifest_path = entry.path().join("manifest.json");
+            let has_manifest = manifest_path.is_file();
             let manifest = fs::read(&manifest_path)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
@@ -347,22 +348,25 @@ pub fn tiendanube_local_themes(
                 .as_ref()
                 .and_then(|v| v.get("forked").and_then(Value::as_bool))
                 .unwrap_or(false);
-            results.push(TiendanubeTheme {
-                id: theme_id.to_owned(),
-                title: format!("Local #{theme_id}"),
-                base_theme: Some("local".into()),
-                variant: None,
-                version,
-                theme_type: Some("sections".into()),
-                productive: false,
-                forked,
-                archived: false,
-                sectionable: true,
-            });
+            results.push((
+                has_manifest,
+                TiendanubeTheme {
+                    id: theme_id.to_owned(),
+                    title: format!("Local #{theme_id}"),
+                    base_theme: Some(if has_manifest { "local" } else { "vacía" }.into()),
+                    variant: None,
+                    version,
+                    theme_type: Some("sections".into()),
+                    productive: false,
+                    forked,
+                    archived: false,
+                    sectionable: true,
+                },
+            ));
         }
     }
-    results.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(results)
+    results.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+    Ok(results.into_iter().map(|(_, theme)| theme).collect())
 }
 
 pub fn strip_ansi(input: &str) -> String {

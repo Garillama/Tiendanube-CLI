@@ -139,15 +139,13 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
       setGitStatus(null);
       return;
     }
-    try {
-      const [entries, git] = await Promise.all([
-        bridge.workspaceFiles(path),
-        bridge.workspaceGitStatus(path)
-      ]);
-      setFiles(entries);
-      setGitStatus(git);
-    } catch {
-      setFiles([]);
+    const [filesRes, gitRes] = await Promise.allSettled([
+      bridge.workspaceFiles(path),
+      bridge.workspaceGitStatus(path)
+    ]);
+    setFiles(filesRes.status === "fulfilled" ? filesRes.value : []);
+    if (gitRes.status === "fulfilled") {
+      setGitStatus(gitRes.value);
     }
   }, [bridge]);
 
@@ -209,6 +207,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
   useEffect(() => {
     if (!workspaceRoot || !selectedAlias || !selectedThemeId) {
       setThemeWorkspacePath("");
+      if (workspaceRoot) void refreshWorkspaceInspector(workspaceRoot);
       return;
     }
     let active = true;
@@ -318,12 +317,14 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
     )
   );
 
+  const inspectorTargetPath = themeWorkspacePath || workspaceRoot;
+
   useEffect(() => {
-    if (!themeWorkspacePath) return;
-    const onFocus = () => void refreshWorkspaceInspector(themeWorkspacePath);
+    if (!inspectorTargetPath) return;
+    const onFocus = () => void refreshWorkspaceInspector(inspectorTargetPath);
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [refreshWorkspaceInspector, themeWorkspacePath]);
+  }, [inspectorTargetPath, refreshWorkspaceInspector]);
 
   const createNewSession = useCallback(async () => {
     const chatAlias = selectedAlias || "local";
@@ -403,18 +404,18 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
   };
 
   const openFilePreview = async (entry: WorkspaceFileEntry) => {
-    if (entry.isDirectory || !themeWorkspacePath) return;
+    if (entry.isDirectory || !inspectorTargetPath) return;
     try {
-      setPreviewFile(await bridge.workspaceReadFile(themeWorkspacePath, entry.path));
+      setPreviewFile(await bridge.workspaceReadFile(inspectorTargetPath, entry.path));
     } catch {
       setPreviewFile(null);
     }
   };
 
   const initLocalGit = async () => {
-    if (!themeWorkspacePath) return;
+    if (!inspectorTargetPath) return;
     try {
-      setGitStatus(await bridge.workspaceGitInit(themeWorkspacePath));
+      setGitStatus(await bridge.workspaceGitInit(inspectorTargetPath));
     } catch (error) {
       setCliError(error instanceof Error ? error.message : "No se pudo inicializar Git local");
     }
@@ -825,10 +826,10 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
             files={files}
             activeFilePath={previewFile?.path ?? null}
             gitStatus={gitStatus}
-            themeWorkspacePath={themeWorkspacePath}
+            themeWorkspacePath={inspectorTargetPath}
             onSelectFile={(entry) => void openFilePreview(entry)}
             onInitGit={() => void initLocalGit()}
-            onRefresh={() => themeWorkspacePath && void refreshWorkspaceInspector(themeWorkspacePath)}
+            onRefresh={() => inspectorTargetPath && void refreshWorkspaceInspector(inspectorTargetPath)}
           />
         )}
       </div>
