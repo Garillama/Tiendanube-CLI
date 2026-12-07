@@ -549,9 +549,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
     <div className="studio-shell">
       <header className="studio-topbar">
         <div className="studio-brand">
-          <div className="studio-brand__mark" aria-hidden="true">
-            <TiendanubeLogo variant="mark" />
-          </div>
+          <TiendanubeLogo variant="mark" />
           <strong>Tiendanube CLI</strong>
           <span className="version-chip">{cliStatus?.installed ? `v${cliStatus.version}` : "sin CLI"}</span>
         </div>
