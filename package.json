@@ -1,0 +1,15 @@
+{
+  "name": "tiendanube-cli-studio",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "build": "pnpm --filter @tiendanube-cli/desktop build",
+    "check": "pnpm --filter @tiendanube-cli/shared check && pnpm --filter @tiendanube-cli/desktop check && pnpm --dir apps/desktop check:native",
+    "test": "pnpm --filter @tiendanube-cli/desktop test && pnpm --dir apps/desktop test:native",
+    "doctor": "node scripts/doctor.mjs",
+    "desktop:dev": "pnpm --filter @tiendanube-cli/desktop dev",
+    "desktop:build": "pnpm --filter @tiendanube-cli/desktop build:desktop",
+    "desktop:preview": "pnpm --filter @tiendanube-cli/desktop preview"
+  }
+}

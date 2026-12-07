@@ -1,0 +1,103 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { App } from "./App";
+import type { StudioBridge } from "./lib/bridge";
+
+function createMockBridge(): StudioBridge {
+  return {
+    isNative: () => false,
+    cliStatus: vi.fn().mockResolvedValue({ installed: true, version: "3.1.0", multiStore: true, binaryPath: "tiendanube" }),
+    stores: vi.fn().mockResolvedValue([
+      { alias: "mi-tienda", storeId: "101", storeUrl: "https://mi-tienda.mitiendanube.com", host: "mi-tienda.mitiendanube.com", hasApi: true, hasFtp: false, isDefault: true, currentFolder: false, lastUsedAt: null }
+    ]),
+    themes: vi.fn().mockResolvedValue([
+      { id: "456", title: "Ipanema Principal", baseTheme: "ipanema", variant: "base", version: "3.0.0", themeType: "sections", productive: true, forked: false, archived: false, sectionable: true },
+      { id: "789", title: "Borrador Promo", baseTheme: "ipanema", variant: "base", version: "3.0.0", themeType: "sections", productive: false, forked: true, archived: false, sectionable: true }
+    ]),
+    openPartnerPortal: vi.fn().mockResolvedValue(undefined),
+    workspaceRootGet: vi.fn().mockResolvedValue("/home/dev/tiendanube-workspaces"),
+    workspaceRootSet: vi.fn().mockResolvedValue("/home/dev/tiendanube-workspaces"),
+    prepareThemeWorkspace: vi.fn().mockResolvedValue({ path: "/home/dev/tiendanube-workspaces/mi-tienda/theme-456" }),
+    workspaceFiles: vi.fn().mockResolvedValue([{ path: "templates", isDirectory: true }, { path: "templates/home.tpl", isDirectory: false }]),
+    workspaceReadFile: vi.fn().mockResolvedValue({ path: "templates/home.tpl", content: "<h1>Hola</h1>", truncated: false }),
+    workspaceGitStatus: vi.fn().mockResolvedValue({ isRepo: false, branch: null, clean: true, files: [], diff: "" }),
+    workspaceGitInit: vi.fn().mockResolvedValue({ isRepo: true, branch: "main", clean: true, files: [], diff: "" }),
+    cliStart: vi.fn().mockResolvedValue({ sessionId: "tn-1", action: "pull", running: false, exitCode: 0, lines: ["ok"] }),
+    cliPoll: vi.fn(),
+    cliInput: vi.fn(),
+    cliStop: vi.fn(),
+    ptyStart: vi.fn(),
+    ptyWrite: vi.fn(),
+    ptyResize: vi.fn(),
+    ptyStop: vi.fn(),
+    onPtyOutput: vi.fn().mockResolvedValue(() => undefined),
+    localAgentStatuses: vi.fn().mockResolvedValue([
+      { kind: "codex", installed: true, version: "0.1.0", authenticated: true, permissionGranted: true },
+      { kind: "claude", installed: true, version: "1.0.0", authenticated: false, permissionGranted: false },
+      { kind: "antigravity", installed: true, version: "1.0.0", authenticated: true, permissionGranted: false }
+    ]),
+    localAgentSetPermission: vi.fn().mockResolvedValue(undefined),
+    localAgentAuthStart: vi.fn(),
+    localAgentAuthPoll: vi.fn(),
+    localAgentAuthInput: vi.fn(),
+    localAgentAuthStop: vi.fn(),
+    modelProfilesList: vi.fn().mockResolvedValue([
+      { id: "p1", label: "Codex Local", provider: "local-cli", model: "default", agentKind: "codex", hasApiKey: false, enabled: true, createdAt: "1" }
+    ]),
+    modelProfileCreate: vi.fn(),
+    modelProfileToggle: vi.fn(),
+    modelProfileDelete: vi.fn(),
+    chatSessionsList: vi.fn().mockResolvedValue([]),
+    chatSessionCreate: vi.fn().mockResolvedValue({ id: "c1", alias: "mi-tienda", themeId: "456", themeTitle: "Ipanema Principal", title: "Revisar header", profileId: "p1", createdAt: "1", updatedAt: "1" }),
+    chatMessagesList: vi.fn().mockResolvedValue([]),
+    chatSendMessage: vi.fn().mockResolvedValue([
+      { id: "m1", sessionId: "c1", role: "user", content: "Revisa header.tpl", providerLabel: null, createdAt: "1" },
+      { id: "m2", sessionId: "c1", role: "assistant", content: "Revisado sin publicar", providerLabel: "Codex Local", createdAt: "2" }
+    ])
+  };
+}
+
+describe("Tiendanube CLI Studio", () => {
+  it("muestra tiendas, plantillas con estados LIVE/NO LIVE y envia mensajes al estudio", async () => {
+    const user = userEvent.setup();
+    const bridge = createMockBridge();
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Ipanema Principal")).toBeInTheDocument();
+    });
+
+    expect(screen.getAllByText("LIVE").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("NO LIVE").length).toBeGreaterThan(0);
+    expect(screen.getByText("templates/home.tpl")).toBeInTheDocument();
+
+    const textarea = screen.getByPlaceholderText(/Revisa sections\/header\.tpl/i);
+    await user.type(textarea, "Revisa header.tpl");
+    await user.click(screen.getByRole("button", { name: "Enviar" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Revisado sin publicar")).toBeInTheDocument();
+    });
+    expect(bridge.chatSendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("exige confirmacion humana antes de ejecutar theme pull", async () => {
+    const user = userEvent.setup();
+    const bridge = createMockBridge();
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Ipanema Principal")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: /Descargar \(`theme pull`\)/i }));
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    expect(bridge.cliStart).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Confirmar acción" }));
+    await waitFor(() => {
+      expect(bridge.cliStart).toHaveBeenCalledWith(expect.objectContaining({ action: "pull", themeId: "456" }));
+    });
+  });
+});
