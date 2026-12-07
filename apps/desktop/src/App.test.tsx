@@ -68,6 +68,7 @@ describe("Tiendanube CLI Studio", () => {
       expect(screen.getAllByText("Ipanema Principal").length).toBeGreaterThan(0);
     });
     expect(await screen.findByText("templates/home.tpl")).toBeInTheDocument();
+    expect(await screen.findByText(/Codex Local/i)).toBeInTheDocument();
     expect(screen.getAllByText("LIVE").length).toBeGreaterThan(0);
     expect(screen.getAllByText("NO LIVE").length).toBeGreaterThan(0);
 

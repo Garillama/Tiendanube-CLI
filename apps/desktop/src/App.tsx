@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { TiendanubeLogo } from "./TiendanubeLogo";
 import { AgentsSettings } from "./components/AgentsSettings";
 import { TerminalPane } from "./components/TerminalPane";
@@ -65,6 +65,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState("");
+  const skipMessagesLoadForRef = useRef<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [prompt, setPrompt] = useState("");
   const [sending, setSending] = useState(false);
@@ -206,6 +207,10 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
       setMessages([]);
       return;
     }
+    if (skipMessagesLoadForRef.current === activeSessionId) {
+      skipMessagesLoadForRef.current = null;
+      return;
+    }
     let active = true;
     void bridge.chatMessagesList(activeSessionId).then((list) => {
       if (active) setMessages(list);
@@ -323,6 +328,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
           profileId: activeProfile.id
         });
         targetSessionId = created.id;
+        skipMessagesLoadForRef.current = created.id;
         setSessions((current) => [created, ...current]);
         setActiveSessionId(created.id);
       }
