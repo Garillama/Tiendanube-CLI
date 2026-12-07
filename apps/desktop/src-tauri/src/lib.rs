@@ -12,9 +12,7 @@ use agents::{
 use config::load_local_config;
 use pty::{pty_resize, pty_start, pty_stop, pty_write, PtyState};
 use serde::Deserialize;
-use storage::{
-    ChatMessage, ChatSession, CreateModelProfileRequest, ModelProfile, StorageState,
-};
+use storage::{ChatMessage, ChatSession, CreateModelProfileRequest, ModelProfile, StorageState};
 use tauri::State;
 use tiendanube::{
     tiendanube_cli_input, tiendanube_cli_poll, tiendanube_cli_start, tiendanube_cli_status,

@@ -263,10 +263,7 @@ pub fn pty_resize(
 }
 
 #[tauri::command]
-pub fn pty_stop(
-    session_id: String,
-    state: State<'_, PtyState>,
-) -> Result<PtySessionInfo, String> {
+pub fn pty_stop(session_id: String, state: State<'_, PtyState>) -> Result<PtySessionInfo, String> {
     let mut sessions = state.sessions.lock().map_err(|_| "pty_state_unavailable")?;
     let entry = sessions
         .get_mut(&session_id)

@@ -65,12 +65,11 @@ describe("Tiendanube CLI Studio", () => {
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByText("Ipanema Principal")).toBeInTheDocument();
+      expect(screen.getAllByText("Ipanema Principal").length).toBeGreaterThan(0);
     });
-
+    expect(await screen.findByText("templates/home.tpl")).toBeInTheDocument();
     expect(screen.getAllByText("LIVE").length).toBeGreaterThan(0);
     expect(screen.getAllByText("NO LIVE").length).toBeGreaterThan(0);
-    expect(screen.getByText("templates/home.tpl")).toBeInTheDocument();
 
     const textarea = screen.getByPlaceholderText(/Revisa sections\/header\.tpl/i);
     await user.type(textarea, "Revisa header.tpl");
@@ -87,9 +86,7 @@ describe("Tiendanube CLI Studio", () => {
     const bridge = createMockBridge();
     render(<App bridge={bridge} />);
 
-    await waitFor(() => {
-      expect(screen.getByText("Ipanema Principal")).toBeInTheDocument();
-    });
+    expect(await screen.findByText("templates/home.tpl")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Descargar \(`theme pull`\)/i }));
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();

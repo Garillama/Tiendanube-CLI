@@ -205,9 +205,7 @@ fn local_agent_status_blocking(kind: LocalAgentKind, permission_granted: bool) -
         } else {
             &output.1
         };
-        strip_ansi(&String::from_utf8_lossy(text))
-            .trim()
-            .to_owned()
+        strip_ansi(&String::from_utf8_lossy(text)).trim().to_owned()
     })
     .filter(|value| !value.is_empty());
 
@@ -235,7 +233,9 @@ fn local_agent_status_blocking(kind: LocalAgentKind, permission_granted: bool) -
 }
 
 #[tauri::command]
-pub async fn local_agent_statuses(storage: State<'_, StorageState>) -> Result<Vec<LocalAgentStatus>, String> {
+pub async fn local_agent_statuses(
+    storage: State<'_, StorageState>,
+) -> Result<Vec<LocalAgentStatus>, String> {
     let permissions = [
         LocalAgentKind::Codex,
         LocalAgentKind::Claude,
@@ -465,9 +465,13 @@ fn execute_local_cli_turn(
 
     let (success, stdout, stderr) =
         command_output_with_timeout(&mut command, Duration::from_secs(300))?;
-    let text = strip_ansi(&String::from_utf8_lossy(&stdout)).trim().to_owned();
+    let text = strip_ansi(&String::from_utf8_lossy(&stdout))
+        .trim()
+        .to_owned();
     if !success && text.is_empty() {
-        let err = strip_ansi(&String::from_utf8_lossy(&stderr)).trim().to_owned();
+        let err = strip_ansi(&String::from_utf8_lossy(&stderr))
+            .trim()
+            .to_owned();
         return Err(if err.is_empty() {
             "local_agent_execution_failed".into()
         } else {
@@ -610,10 +614,8 @@ pub async fn chat_send_message(
                 Some("antigravity") => LocalAgentKind::Antigravity,
                 _ => return Err("local_agent_kind_required".into()),
             };
-            let granted = storage
-                .get_preference(&permission_key(kind))?
-                .as_deref()
-                == Some("granted");
+            let granted =
+                storage.get_preference(&permission_key(kind))?.as_deref() == Some("granted");
             if !granted {
                 return Err("agent_permission_required".into());
             }

@@ -37,6 +37,6 @@ Estudio de escritorio local tipo Orca enfocado exclusivamente en el **CLI oficia
 
 ```bash
 pnpm install
-pnpm doctor
+pnpm run doctor
 pnpm desktop:dev
 ```
