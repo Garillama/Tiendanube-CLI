@@ -6,9 +6,9 @@ mod tiendanube;
 mod workspace;
 
 use agents::{
-    chat_send_message, local_agent_auth_input, local_agent_auth_poll, local_agent_auth_start,
-    local_agent_auth_stop, local_agent_set_permission, local_agent_statuses,
-    sync_granted_agent_profiles, LocalAgentState,
+    chat_orchestrate, chat_send_message, local_agent_auth_input, local_agent_auth_poll,
+    local_agent_auth_start, local_agent_auth_stop, local_agent_install_start,
+    local_agent_set_permission, local_agent_statuses, sync_granted_agent_profiles, LocalAgentState,
 };
 use config::load_local_config;
 use pty::{pty_resize, pty_start, pty_stop, pty_write, PtyState};
@@ -174,8 +174,10 @@ pub fn run() {
             chat_session_create,
             chat_messages_list,
             chat_send_message,
+            chat_orchestrate,
             local_agent_statuses,
             local_agent_set_permission,
+            local_agent_install_start,
             local_agent_auth_start,
             local_agent_auth_poll,
             local_agent_auth_input,

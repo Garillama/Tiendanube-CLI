@@ -21,18 +21,28 @@ const defaultModels: Record<ModelProviderKind, string> = {
   anthropic: "claude-sonnet-4-5"
 };
 
+const fallbackInstallHints: Record<LocalAgentKind, string> = {
+  antigravity: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+  codex: "npm install -g --prefix ~/.local @openai/codex@latest",
+  claude: "npm install -g --prefix ~/.local @anthropic-ai/claude-code@latest"
+};
+
 export function AgentsSettings({
   bridge,
   profiles,
-  onProfilesChanged
+  onProfilesChanged,
+  onAgentsChanged
 }: {
   bridge: StudioBridge;
   profiles: ModelProfile[];
   onProfilesChanged: () => void;
+  onAgentsChanged?: () => void;
 }) {
   const [statuses, setStatuses] = useState<LocalAgentStatus[]>([]);
   const [loadingAgents, setLoadingAgents] = useState(true);
   const [pendingConsent, setPendingConsent] = useState<LocalAgentKind | null>(null);
+  const [pendingInstall, setPendingInstall] = useState<{ kind: LocalAgentKind; update: boolean } | null>(null);
+  const [cliTaskKind, setCliTaskKind] = useState<"auth" | "install">("auth");
   const [authSession, setAuthSession] = useState<LocalAgentSession | null>(null);
 
   const [provider, setProvider] = useState<ModelProviderKind>("local-cli");
@@ -48,12 +58,13 @@ export function AgentsSettings({
     setLoadingAgents(true);
     try {
       setStatuses(await bridge.localAgentStatuses());
+      onAgentsChanged?.();
     } catch {
       setStatuses([]);
     } finally {
       setLoadingAgents(false);
     }
-  }, [bridge]);
+  }, [bridge, onAgentsChanged]);
 
   useEffect(() => {
     void refreshAgents();
@@ -67,11 +78,37 @@ export function AgentsSettings({
         if (!next.running) {
           void refreshAgents();
           onProfilesChanged();
+          if (cliTaskKind === "install") {
+            if (next.exitCode === 0) {
+              setFeedback(`${agentLabels[next.kind]} instalado o actualizado correctamente. Ya puedes permitir su uso e iniciar sesión.`);
+            } else {
+              setError(`La instalación de ${agentLabels[next.kind]} terminó con código ${next.exitCode ?? 1}.`);
+            }
+          }
         }
-      }).catch(() => setError("No se pudo leer la terminal de autenticación"));
+      }).catch(() => setError("No se pudo leer la terminal del proceso"));
     }, 600);
     return () => window.clearInterval(timer);
-  }, [authSession?.running, authSession?.sessionId, bridge, onProfilesChanged, refreshAgents]);
+  }, [authSession?.running, authSession?.sessionId, bridge, cliTaskKind, onProfilesChanged, refreshAgents]);
+
+  const confirmInstall = async () => {
+    if (!pendingInstall) return;
+    const { kind, update } = pendingInstall;
+    setPendingInstall(null);
+    setError("");
+    setFeedback("");
+    if (!bridge.localAgentInstallStart) {
+      setError("Instalador local no disponible en este entorno.");
+      return;
+    }
+    try {
+      setCliTaskKind("install");
+      setAuthSession(await bridge.localAgentInstallStart(kind));
+      setFeedback(`${update ? "Actualización" : "Instalación"} oficial de ${agentLabels[kind]} iniciada.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : `No se pudo instalar ${agentLabels[kind]}`);
+    }
+  };
 
   const confirmConsent = async () => {
     if (!pendingConsent) return;
@@ -85,9 +122,10 @@ export function AgentsSettings({
       await refreshAgents();
       onProfilesChanged();
       if (current?.authenticated) {
-        setFeedback(`${agentLabels[kind]} autorizado y perfil activado para el chat.`);
+        setFeedback(`${agentLabels[kind]} autorizado y perfil activado para el chat y orquestación.`);
         return;
       }
+      setCliTaskKind("auth");
       setAuthSession(await bridge.localAgentAuthStart(kind));
       setFeedback(`Autenticación oficial de ${agentLabels[kind]} iniciada.`);
     } catch (caught) {
@@ -183,11 +221,43 @@ export function AgentsSettings({
         </button>
       </header>
 
+      <div className="orchestration-readiness">
+        <div className="orchestration-readiness__info">
+          <Icon name="workflow" />
+          <div>
+            <strong>Orquestación Dual (Antigravity `agy` + Codex `codex`)</strong>
+            <small>
+              {statuses.find((s) => s.kind === "antigravity")?.installed &&
+              statuses.find((s) => s.kind === "codex")?.installed
+                ? statuses.find((s) => s.kind === "antigravity")?.permissionGranted &&
+                  statuses.find((s) => s.kind === "codex")?.permissionGranted
+                  ? "Ambos CLIs están instalados y autorizados para planificar, implementar y revisar en equipo."
+                  : "Ambos CLIs están instalados. Pulsa «Permitir y conectar» en el que falte para orquestar."
+                : "Instala y conecta Antigravity (agy) y Codex para habilitar el modo Orquestación en Chat."}
+            </small>
+          </div>
+        </div>
+        <span
+          className={`status-tag ${
+            statuses.find((s) => s.kind === "antigravity")?.permissionGranted &&
+            statuses.find((s) => s.kind === "codex")?.permissionGranted
+              ? "is-ok"
+              : "is-warn"
+          }`}
+        >
+          {statuses.find((s) => s.kind === "antigravity")?.permissionGranted &&
+          statuses.find((s) => s.kind === "codex")?.permissionGranted
+            ? "Orquestación habilitada"
+            : "Configuración pendiente"}
+        </span>
+      </div>
+
       <div className="agent-grid">
-        {(["codex", "claude", "antigravity"] as LocalAgentKind[]).map((kind) => {
+        {(["antigravity", "codex", "claude"] as LocalAgentKind[]).map((kind) => {
           const item = statuses.find((s) => s.kind === kind);
+          const installHint = item?.installHint || fallbackInstallHints[kind];
           return (
-            <article className={`agent-tile ${item?.authenticated ? "is-ready" : ""}`} key={kind}>
+            <article className={`agent-tile ${item?.authenticated && item?.permissionGranted ? "is-ready" : ""}`} key={kind}>
               <div className="agent-tile__top">
                 <div className="agent-tile__icon">
                   <Icon name={kind === "codex" ? "terminal" : kind === "claude" ? "sparkles" : "cpu"} />
@@ -207,26 +277,42 @@ export function AgentsSettings({
                 </span>
               </div>
 
+              <code className="agent-tile__cmd" title={installHint}>{installHint}</code>
+
               <div className="agent-tile__actions">
                 {item?.installed ? (
-                  item.permissionGranted ? (
-                    <>
-                      {!item.authenticated && (
-                        <button className="btn-primary" onClick={() => setPendingConsent(kind)}>
-                          Iniciar sesión
+                  <>
+                    {item.permissionGranted ? (
+                      <>
+                        {!item.authenticated && (
+                          <button className="btn-primary" onClick={() => setPendingConsent(kind)}>
+                            Iniciar sesión
+                          </button>
+                        )}
+                        <button className="btn-ghost" onClick={() => void revokePermission(kind)}>
+                          Revocar permiso
                         </button>
-                      )}
-                      <button className="btn-ghost" onClick={() => void revokePermission(kind)}>
-                        Revocar permiso
+                      </>
+                    ) : (
+                      <button className="btn-primary" onClick={() => setPendingConsent(kind)}>
+                        Permitir y conectar
                       </button>
-                    </>
-                  ) : (
-                    <button className="btn-primary" onClick={() => setPendingConsent(kind)}>
-                      Permitir y conectar
+                    )}
+                    <button
+                      className="btn-ghost"
+                      onClick={() => setPendingInstall({ kind, update: true })}
+                    >
+                      Actualizar CLI
                     </button>
-                  )
+                  </>
                 ) : (
-                  <button className="btn-ghost" disabled>CLI no instalado</button>
+                  <button
+                    className="btn-primary"
+                    onClick={() => setPendingInstall({ kind, update: false })}
+                    disabled={loadingAgents || Boolean(authSession?.running)}
+                  >
+                    Instalar {agentLabels[kind]}
+                  </button>
                 )}
               </div>
             </article>
@@ -235,13 +321,19 @@ export function AgentsSettings({
       </div>
 
       {authSession && (
-        <section className="auth-box" aria-label={`Terminal de login ${agentLabels[authSession.kind]}`}>
+        <section className="auth-box" aria-label={`Terminal de ${cliTaskKind === "install" ? "instalación" : "login"} ${agentLabels[authSession.kind]}`}>
           <header>
-            <strong>{agentLabels[authSession.kind]} · Login oficial</strong>
+            <strong>
+              {agentLabels[authSession.kind]} · {cliTaskKind === "install" ? "Instalador oficial" : "Login oficial"}
+            </strong>
             <span>{authSession.running ? "En ejecución…" : authSession.exitCode === 0 ? "Completado" : "Finalizado"}</span>
           </header>
           <pre role="log" aria-live="polite">
-            {authSession.lines.length ? authSession.lines.join("\n") : "Iniciando autenticación…"}
+            {authSession.lines.length
+              ? authSession.lines.join("\n")
+              : cliTaskKind === "install"
+                ? "Iniciando instalación oficial…"
+                : "Iniciando autenticación…"}
           </pre>
           {authSession.running ? (
             <form onSubmit={(event) => void submitAuthInput(event)}>
@@ -380,6 +472,28 @@ export function AgentsSettings({
             <div className="modal-card__actions">
               <button className="btn-ghost" onClick={() => setPendingConsent(null)}>Cancelar</button>
               <button className="btn-primary" onClick={() => void confirmConsent()}>Permitir uso local</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingInstall && (
+        <div className="modal-backdrop" role="presentation">
+          <div className="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="install-title">
+            <strong id="install-title">
+              {pendingInstall.update ? "¿Actualizar" : "¿Instalar"} el CLI oficial de {agentLabels[pendingInstall.kind]}?
+            </strong>
+            <p>
+              Se ejecutará el instalador oficial en tu espacio de usuario (`~/.local`):
+            </p>
+            <code className="modal-cmd">
+              {statuses.find((s) => s.kind === pendingInstall.kind)?.installHint || fallbackInstallHints[pendingInstall.kind]}
+            </code>
+            <div className="modal-card__actions">
+              <button className="btn-ghost" onClick={() => setPendingInstall(null)}>Cancelar</button>
+              <button className="btn-primary" onClick={() => void confirmInstall()}>
+                {pendingInstall.update ? "Confirmar actualización" : "Confirmar instalación"}
+              </button>
             </div>
           </div>
         </div>

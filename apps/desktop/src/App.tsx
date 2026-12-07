@@ -10,7 +10,11 @@ import {
   nativeBridge,
   type ChatMessage,
   type ChatSession,
+  type LocalAgentKind,
+  type LocalAgentStatus,
   type ModelProfile,
+  type OrchestrationProgressEvent,
+  type OrchestrationStrategy,
   type StudioBridge,
   type TiendanubeCliAction,
   type TiendanubeCliStatus,
@@ -22,6 +26,14 @@ import {
 } from "./lib/bridge";
 
 type WorkspaceMode = "terminal" | "split" | "chat" | "agents";
+type ChatExecutionMode = "single" | "orchestrate";
+type OrchestrationPair = "agy-codex" | "codex-agy";
+
+const agentShortNames: Record<LocalAgentKind, string> = {
+  antigravity: "Antigravity (agy)",
+  codex: "Codex (codex)",
+  claude: "Claude Code"
+};
 
 function ThemePublicationBadge({ productive }: { productive: boolean }) {
   return (
@@ -69,6 +81,11 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
 
   const [profiles, setProfiles] = useState<ModelProfile[]>([]);
   const [activeProfileId, setActiveProfileId] = useState("");
+  const [agentStatuses, setAgentStatuses] = useState<LocalAgentStatus[]>([]);
+  const [chatExecutionMode, setChatExecutionMode] = useState<ChatExecutionMode>("single");
+  const [orchestrationStrategy, setOrchestrationStrategy] = useState<OrchestrationStrategy>("plan-implement-review");
+  const [orchestrationPair, setOrchestrationPair] = useState<OrchestrationPair>("agy-codex");
+  const [orchestrationProgress, setOrchestrationProgress] = useState<OrchestrationProgressEvent | null>(null);
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState("");
@@ -83,6 +100,23 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
   const selectedTheme = themes.find((item) => item.id === selectedThemeId);
   const enabledProfiles = profiles.filter((item) => item.enabled);
   const activeProfile = enabledProfiles.find((item) => item.id === activeProfileId) ?? enabledProfiles[0];
+  const terminalVisible = mode === "terminal" || mode === "split";
+  const chatVisible = mode === "chat" || mode === "split";
+
+  const agyStatus = agentStatuses.find((item) => item.kind === "antigravity");
+  const codexStatus = agentStatuses.find((item) => item.kind === "codex");
+  const orchestrationReady = Boolean(
+    agyStatus?.installed && agyStatus?.permissionGranted &&
+    codexStatus?.installed && codexStatus?.permissionGranted
+  );
+
+  const toggleTerminalVisibility = useCallback(() => {
+    setMode((current) => {
+      if (current === "terminal" || current === "split") return "chat";
+      if (current === "chat") return "split";
+      return "terminal";
+    });
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -95,11 +129,22 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "j") {
         event.preventDefault();
         setShowInspector((prev) => !prev);
+      } else if ((event.ctrlKey || event.metaKey) && (event.key === "`" || event.code === "Backquote")) {
+        event.preventDefault();
+        toggleTerminalVisibility();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [toggleTerminalVisibility]);
+
+  const loadAgentStatuses = useCallback(async () => {
+    try {
+      setAgentStatuses(await bridge.localAgentStatuses());
+    } catch {
+      setAgentStatuses([]);
+    }
+  }, [bridge]);
 
   const loadProfiles = useCallback(async () => {
     try {
@@ -151,6 +196,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
 
   useEffect(() => {
     void loadProfiles();
+    void loadAgentStatuses();
     void bridge.workspaceRootGet().then((path) => {
       setWorkspaceRoot(path);
       setRootDraft(path);
@@ -162,7 +208,23 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
     }).catch(() => {
       setCliStatus({ installed: false, version: null, multiStore: false, binaryPath: "tiendanube" });
     });
-  }, [bridge, loadProfiles, loadStores]);
+  }, [bridge, loadAgentStatuses, loadProfiles, loadStores]);
+
+  useEffect(() => {
+    if (!bridge.onOrchestrationProgress) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void bridge.onOrchestrationProgress((event) => {
+      if (active) setOrchestrationProgress(event);
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisten = fn;
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [bridge]);
 
   useEffect(() => {
     if (!selectedAlias || !cliStatus?.multiStore) {
@@ -345,12 +407,25 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
 
   const sendChatPrompt = async () => {
     const text = prompt.trim();
-    if (!text || sending || !activeProfile) return;
+    const isOrchestrate = chatExecutionMode === "orchestrate";
+    if (!text || sending) return;
+    if (!isOrchestrate && !activeProfile) return;
+    if (isOrchestrate && (!orchestrationReady || !bridge.chatOrchestrate)) {
+      setChatError("Instala y autoriza Antigravity (agy) y Codex en la pestaña Agentes para orquestar.");
+      return;
+    }
+
     const chatAlias = selectedAlias || "local";
     const chatThemeId = selectedTheme?.id || "local";
     const chatThemeTitle = selectedTheme?.title || "Workspace local";
+    const plannerKind: LocalAgentKind = orchestrationPair === "agy-codex" ? "antigravity" : "codex";
+    const implementerKind: LocalAgentKind = orchestrationPair === "agy-codex" ? "codex" : "antigravity";
+    const plannerProfile = enabledProfiles.find((p) => p.provider === "local-cli" && p.agentKind === plannerKind);
+    const implementerProfile = enabledProfiles.find((p) => p.provider === "local-cli" && p.agentKind === implementerKind);
+
     setSending(true);
     setChatError("");
+    setOrchestrationProgress(null);
     setPrompt("");
     const optimisticUser: ChatMessage = {
       id: `pending-${Date.now()}`,
@@ -368,8 +443,8 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
           alias: chatAlias,
           themeId: chatThemeId,
           themeTitle: chatThemeTitle,
-          title: text.slice(0, 56),
-          profileId: activeProfile.id
+          title: (isOrchestrate ? `Orq · ${text}` : text).slice(0, 56),
+          profileId: activeProfile?.id ?? plannerProfile?.id ?? null
         });
         targetSessionId = created.id;
         skipMessagesLoadForRef.current = created.id;
@@ -377,24 +452,40 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
         setActiveSessionId(created.id);
       }
 
-      const updated = await bridge.chatSendMessage({
-        sessionId: targetSessionId,
-        profileId: activeProfile.id,
-        prompt: text,
-        workspacePath: themeWorkspacePath || workspaceRoot || undefined,
-        storeAlias: chatAlias,
-        themeId: chatThemeId,
-        themeTitle: chatThemeTitle,
-        themeProductive: selectedTheme?.productive ?? false
-      });
+      const updated = isOrchestrate && bridge.chatOrchestrate
+        ? await bridge.chatOrchestrate({
+            sessionId: targetSessionId,
+            strategy: orchestrationStrategy,
+            plannerKind,
+            plannerModel: plannerProfile?.model || "default",
+            implementerKind,
+            implementerModel: implementerProfile?.model || "default",
+            prompt: text,
+            workspacePath: themeWorkspacePath || workspaceRoot || undefined,
+            storeAlias: chatAlias,
+            themeId: chatThemeId,
+            themeTitle: chatThemeTitle,
+            themeProductive: selectedTheme?.productive ?? false
+          })
+        : await bridge.chatSendMessage({
+            sessionId: targetSessionId,
+            profileId: activeProfile!.id,
+            prompt: text,
+            workspacePath: themeWorkspacePath || workspaceRoot || undefined,
+            storeAlias: chatAlias,
+            themeId: chatThemeId,
+            themeTitle: chatThemeTitle,
+            themeProductive: selectedTheme?.productive ?? false
+          });
       setMessages(updated);
-      if (themeWorkspacePath) void refreshWorkspaceInspector(themeWorkspacePath);
+      if (inspectorTargetPath) void refreshWorkspaceInspector(inspectorTargetPath);
     } catch (error) {
       setMessages((current) => current.filter((item) => item.id !== optimisticUser.id));
       setPrompt(text);
       setChatError(error instanceof Error ? error.message : "Error al ejecutar el agente");
     } finally {
       setSending(false);
+      setOrchestrationProgress(null);
     }
   };
 
@@ -424,8 +515,10 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const items: PaletteItem[] = [
       { id: "new-term", label: "Nueva pestaña de terminal", hint: themeWorkspacePath || workspaceRoot, group: "Terminal", icon: "terminal", run: () => { setMode("terminal"); void terminalRef.current?.openShell(); } },
-      { id: "mode-split", label: "Vista Split (Terminal + Chat)", group: "Vista", icon: "split", run: () => setMode("split") },
-      { id: "mode-agents", label: "Modelos y Agentes locales", group: "Vista", icon: "cpu", run: () => setMode("agents") },
+      { id: "toggle-term", label: terminalVisible ? "Ocultar terminal y mostrar agentes" : "Mostrar terminal", hint: "Ctrl+`", group: "Vista", icon: terminalVisible ? "eyeOff" : "terminal", run: toggleTerminalVisibility },
+      { id: "mode-split", label: "Vista Split (Terminal + Agentes)", group: "Vista", icon: "split", run: () => setMode("split") },
+      { id: "mode-chat", label: "Agentes y Orquestación (sin terminal)", group: "Vista", icon: "workflow", run: () => setMode("chat") },
+      { id: "mode-agents", label: "Instalar y configurar Agentes", group: "Vista", icon: "cpu", run: () => setMode("agents") },
       { id: "toggle-left", label: showExplorer ? "Ocultar explorador" : "Mostrar explorador", hint: "Ctrl+B", group: "Vista", icon: "panelLeft", run: () => setShowExplorer((v) => !v) },
       { id: "toggle-right", label: showInspector ? "Ocultar inspector" : "Mostrar inspector", hint: "Ctrl+J", group: "Vista", icon: "panelRight", run: () => setShowInspector((v) => !v) },
       { id: "tn-login", label: "Conectar nueva tienda Tiendanube", hint: "tiendanube auth login --no-link", group: "Tiendanube", icon: "plus", run: () => requestCliAction("login") },
@@ -450,10 +543,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
       });
     }
     return items;
-  }, [bridge, requestCliAction, selectedTheme, showExplorer, showInspector, stores, themeWorkspacePath, workspaceRoot]);
-
-  const terminalVisible = mode === "terminal" || mode === "split";
-  const chatVisible = mode === "chat" || mode === "split";
+  }, [bridge, requestCliAction, selectedTheme, showExplorer, showInspector, stores, terminalVisible, themeWorkspacePath, toggleTerminalVisibility, workspaceRoot]);
 
   return (
     <div className="studio-shell">
@@ -495,6 +585,14 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
             <Icon name="command" />
             <span>Comandos</span>
             <kbd>Ctrl+K</kbd>
+          </button>
+          <button
+            className={`icon-btn ${terminalVisible ? "is-toggled" : ""}`}
+            onClick={toggleTerminalVisibility}
+            aria-label="Alternar terminal"
+            title={terminalVisible ? "Ocultar terminal y mostrar agentes (Ctrl+`)" : "Mostrar terminal (Ctrl+`)"}
+          >
+            <Icon name={terminalVisible ? "terminal" : "eyeOff"} />
           </button>
           <button
             className={`icon-btn ${showExplorer ? "is-toggled" : ""}`}
@@ -695,128 +793,250 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
           {cliError && <p className="inline-alert inline-alert--error" role="alert">{cliError}</p>}
 
           {mode === "agents" ? (
-            <AgentsSettings bridge={bridge} profiles={profiles} onProfilesChanged={() => void loadProfiles()} />
+            <AgentsSettings
+              bridge={bridge}
+              profiles={profiles}
+              onProfilesChanged={() => void loadProfiles()}
+              onAgentsChanged={() => void loadAgentStatuses()}
+            />
           ) : (
-            <div className={`stage-panes ${mode === "split" ? "is-split" : ""}`}>
-              <div className={`stage-pane ${terminalVisible ? "is-shown" : ""}`}>
-                {previewFile && (
-                  <CodeViewerPane
-                    file={previewFile}
-                    expanded={codeExpanded}
-                    onToggleExpand={() => setCodeExpanded((v) => !v)}
-                    onClose={() => {
-                      setPreviewFile(null);
-                      setCodeExpanded(false);
-                    }}
-                  />
-                )}
-                <div className={`terminal-host ${previewFile && codeExpanded ? "is-hidden" : ""}`}>
-                  <TerminalPane
-                    ref={terminalRef}
-                    bridge={bridge}
-                    workspacePath={themeWorkspacePath || workspaceRoot}
-                    autoStartReady={terminalAutoStartReady}
-                    selectedAlias={selectedAlias}
-                    selectedThemeId={selectedThemeId}
-                    selectedThemeTitle={selectedTheme?.title ?? ""}
-                    onSessionFinished={handlePtyFinished}
-                    onRequestAction={requestCliAction}
-                  />
-                </div>
-              </div>
-
-              {chatVisible && (
-                <section className="chat-pane" aria-label="Estudio de agentes">
-                  <div className="chat-scroll">
-                    {messages.length ? (
-                      <>
-                        {messages.map((msg) => (
-                          <article key={msg.id} className={`msg-bubble msg-bubble--${msg.role}`}>
-                            <header>
-                              <strong>{msg.role === "user" ? "Tú" : msg.providerLabel || "Agente"}</strong>
-                            </header>
-                            <pre>{msg.content}</pre>
-                          </article>
-                        ))}
-                        {sending && (
-                          <article className="msg-bubble msg-bubble--assistant msg-bubble--thinking" aria-live="polite">
-                            <header>
-                              <strong>{activeProfile?.label || "Agente"}</strong>
-                            </header>
-                            <pre>Pensando y analizando el workspace…</pre>
-                          </article>
-                        )}
-                      </>
-                    ) : (
-                      <div className="chat-hero">
-                        <div className="chat-hero__orb"><Icon name="sparkles" /></div>
-                        <h2>Asistente sobre tu plantilla</h2>
-                        <p>
-                          {selectedTheme
-                            ? `Contexto activo: ${selectedAlias} / ${selectedTheme.title} (#${selectedTheme.id}). El agente trabaja localmente y nunca publica ni inicia watch.`
-                            : "Selecciona una tienda y una plantilla en el panel izquierdo."}
-                        </p>
-                      </div>
-                    )}
+            <div className="stage-workspace">
+              {previewFile && (
+                <CodeViewerPane
+                  file={previewFile}
+                  expanded={codeExpanded}
+                  onToggleExpand={() => setCodeExpanded((v) => !v)}
+                  onClose={() => {
+                    setPreviewFile(null);
+                    setCodeExpanded(false);
+                  }}
+                />
+              )}
+              <div className={`stage-panes ${terminalVisible && chatVisible ? "is-split" : ""} ${previewFile && codeExpanded ? "is-hidden" : ""}`}>
+                <div className={`stage-pane ${terminalVisible ? "is-shown" : ""}`}>
+                  <div className="terminal-host">
+                    <TerminalPane
+                      ref={terminalRef}
+                      bridge={bridge}
+                      workspacePath={themeWorkspacePath || workspaceRoot}
+                      autoStartReady={terminalAutoStartReady}
+                      selectedAlias={selectedAlias}
+                      selectedThemeId={selectedThemeId}
+                      selectedThemeTitle={selectedTheme?.title ?? ""}
+                      onSessionFinished={handlePtyFinished}
+                      onRequestAction={requestCliAction}
+                      onHideTerminal={() => setMode("chat")}
+                    />
                   </div>
+                </div>
 
-                  <form className="chat-box" onSubmit={(event) => void submitChat(event)}>
-                    <div className="chat-box__top">
-                      <select
-                        aria-label="Perfil de modelo"
-                        value={activeProfile?.id ?? ""}
-                        onChange={(event) => setActiveProfileId(event.target.value)}
-                      >
-                        {!enabledProfiles.length && <option value="">Sin perfil activo — Configura en Agentes</option>}
-                        {enabledProfiles.map((profile) => (
-                          <option key={profile.id} value={profile.id}>
-                            {profile.label} ({profile.provider === "local-cli" ? profile.agentKind : profile.model})
-                          </option>
-                        ))}
-                      </select>
-                      {!enabledProfiles.length && profiles.length > 0 ? (
+                {chatVisible && (
+                  <section className="chat-pane" aria-label="Estudio de agentes y orquestación">
+                    <header className="agents-stage-bar">
+                      <div className="agents-stage-bar__pills" aria-label="Estado de agentes CLI">
+                        {(["antigravity", "codex"] as LocalAgentKind[]).map((kind) => {
+                          const st = agentStatuses.find((item) => item.kind === kind);
+                          const ready = Boolean(st?.installed && st?.permissionGranted);
+                          return (
+                            <button
+                              key={kind}
+                              type="button"
+                              className={`agent-pill ${ready ? "is-ready" : "is-pending"}`}
+                              onClick={() => setMode("agents")}
+                              title={ready ? `${agentShortNames[kind]} conectado` : `Configurar o instalar ${agentShortNames[kind]}`}
+                            >
+                              <i aria-hidden="true" />
+                              <span>{agentShortNames[kind]}</span>
+                              <small>
+                                {!st?.installed
+                                  ? "Instalar"
+                                  : !st.permissionGranted
+                                    ? "Permitir"
+                                    : st.authenticated
+                                      ? "Listo"
+                                      : "Login"}
+                              </small>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="exec-mode-switch" role="group" aria-label="Modo de agentes">
                         <button
                           type="button"
-                          className="btn-primary"
-                          onClick={() => void bridge.modelProfileToggle(profiles[0].id, true).then(loadProfiles)}
+                          className={chatExecutionMode === "single" ? "is-active" : ""}
+                          onClick={() => setChatExecutionMode("single")}
                         >
-                          Activar {profiles[0].label}
+                          Agente único
                         </button>
+                        <button
+                          type="button"
+                          className={chatExecutionMode === "orchestrate" ? "is-active" : ""}
+                          onClick={() => setChatExecutionMode("orchestrate")}
+                        >
+                          <Icon name="workflow" />
+                          <span>Orquestación (agy + codex)</span>
+                        </button>
+                      </div>
+                    </header>
+
+                    {chatExecutionMode === "orchestrate" && (
+                      <div className="orchestrate-bar">
+                        <label>
+                          Flujo
+                          <select
+                            aria-label="Flujo de orquestación"
+                            value={orchestrationStrategy}
+                            onChange={(e) => setOrchestrationStrategy(e.target.value as OrchestrationStrategy)}
+                          >
+                            <option value="plan-implement-review">Planifica → Implementa → Revisa QA</option>
+                            <option value="dual-council">Doble análisis sin editar (Consejo Dual)</option>
+                          </select>
+                        </label>
+                        <label>
+                          Roles
+                          <select
+                            aria-label="Asignación de roles"
+                            value={orchestrationPair}
+                            onChange={(e) => setOrchestrationPair(e.target.value as OrchestrationPair)}
+                          >
+                            <option value="agy-codex">Antigravity (agy) planifica/revisa · Codex implementa</option>
+                            <option value="codex-agy">Codex planifica/revisa · Antigravity (agy) implementa</option>
+                          </select>
+                        </label>
+                        {!orchestrationReady && (
+                          <button type="button" className="btn-primary" onClick={() => setMode("agents")}>
+                            Instalar / conectar CLIs
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="chat-scroll">
+                      {messages.length ? (
+                        <>
+                          {messages.map((msg) => (
+                            <article key={msg.id} className={`msg-bubble msg-bubble--${msg.role}`}>
+                              <header>
+                                <strong>{msg.role === "user" ? "Tú" : msg.providerLabel || "Agente"}</strong>
+                              </header>
+                              <pre>{msg.content}</pre>
+                            </article>
+                          ))}
+                          {sending && (
+                            <article className="msg-bubble msg-bubble--assistant msg-bubble--thinking" aria-live="polite">
+                              <header>
+                                <strong>
+                                  {chatExecutionMode === "orchestrate"
+                                    ? orchestrationProgress?.roleLabel || "Orquestador (agy + codex)"
+                                    : activeProfile?.label || "Agente"}
+                                </strong>
+                              </header>
+                              <pre>
+                                {chatExecutionMode === "orchestrate"
+                                  ? orchestrationProgress?.status || "Ejecutando orquestación entre Antigravity (agy) y Codex…"
+                                  : "Pensando y analizando el workspace…"}
+                              </pre>
+                            </article>
+                          )}
+                        </>
                       ) : (
-                        <button type="button" className="text-link" onClick={() => setMode("agents")}>
-                          Configurar modelos
-                        </button>
+                        <div className="chat-hero">
+                          <div className="chat-hero__orb">
+                            <Icon name={chatExecutionMode === "orchestrate" ? "workflow" : "sparkles"} />
+                          </div>
+                          <h2>
+                            {chatExecutionMode === "orchestrate"
+                              ? "Orquestación Antigravity (agy) + Codex"
+                              : "Asistente sobre tu plantilla"}
+                          </h2>
+                          <p>
+                            {selectedTheme
+                              ? `Contexto activo: ${selectedAlias} / ${selectedTheme.title} (#${selectedTheme.id}). ${
+                                  chatExecutionMode === "orchestrate"
+                                    ? "Los agentes colaboran localmente por pasos (plan → ejecución → revisión QA) y nunca publican ni inician watch."
+                                    : "El agente trabaja localmente y nunca publica ni inicia watch."
+                                }`
+                              : "Selecciona una tienda y una plantilla en el panel izquierdo."}
+                          </p>
+                        </div>
                       )}
                     </div>
 
-                    <textarea
-                      rows={3}
-                      value={prompt}
-                      onChange={(event) => setPrompt(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" && !event.shiftKey) {
-                          event.preventDefault();
-                          void sendChatPrompt();
-                        }
-                      }}
-                      placeholder="Describe el cambio para la plantilla o pide revisar un archivo… (Enter envía, Shift+Enter salto de línea)"
-                      disabled={sending}
-                    />
+                    <form className="chat-box" onSubmit={(event) => void submitChat(event)}>
+                      {chatExecutionMode === "single" && (
+                        <div className="chat-box__top">
+                          <select
+                            aria-label="Perfil de modelo"
+                            value={activeProfile?.id ?? ""}
+                            onChange={(event) => setActiveProfileId(event.target.value)}
+                          >
+                            {!enabledProfiles.length && <option value="">Sin perfil activo — Configura en Agentes</option>}
+                            {enabledProfiles.map((profile) => (
+                              <option key={profile.id} value={profile.id}>
+                                {profile.label} ({profile.provider === "local-cli" ? profile.agentKind : profile.model})
+                              </option>
+                            ))}
+                          </select>
+                          {!enabledProfiles.length && profiles.length > 0 ? (
+                            <button
+                              type="button"
+                              className="btn-primary"
+                              onClick={() => void bridge.modelProfileToggle(profiles[0].id, true).then(loadProfiles)}
+                            >
+                              Activar {profiles[0].label}
+                            </button>
+                          ) : (
+                            <button type="button" className="text-link" onClick={() => setMode("agents")}>
+                              Configurar modelos
+                            </button>
+                          )}
+                        </div>
+                      )}
 
-                    <footer>
-                      <span>{themeWorkspacePath || workspaceRoot || "workspace pendiente"}</span>
-                      <button
-                        className="btn-primary"
-                        disabled={sending || !prompt.trim() || !activeProfile}
-                      >
-                        <Icon name="send" />
-                        <span>{sending ? "Ejecutando…" : "Enviar"}</span>
-                      </button>
-                    </footer>
-                    {chatError && <p className="inline-alert inline-alert--error" role="alert">{chatError}</p>}
-                  </form>
-                </section>
-              )}
+                      <textarea
+                        rows={3}
+                        value={prompt}
+                        onChange={(event) => setPrompt(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && !event.shiftKey) {
+                            event.preventDefault();
+                            void sendChatPrompt();
+                          }
+                        }}
+                        placeholder={
+                          chatExecutionMode === "orchestrate"
+                            ? "Describe la tarea para orquestar entre Antigravity (agy) y Codex… (Enter envía)"
+                            : "Describe el cambio para la plantilla o pide revisar un archivo… (Enter envía, Shift+Enter salto de línea)"
+                        }
+                        disabled={sending}
+                      />
+
+                      <footer>
+                        <span>{themeWorkspacePath || workspaceRoot || "workspace pendiente"}</span>
+                        <button
+                          className="btn-primary"
+                          disabled={
+                            sending ||
+                            !prompt.trim() ||
+                            (chatExecutionMode === "single" ? !activeProfile : !orchestrationReady)
+                          }
+                        >
+                          <Icon name="send" />
+                          <span>
+                            {sending
+                              ? "Ejecutando…"
+                              : chatExecutionMode === "orchestrate"
+                                ? "Orquestar"
+                                : "Enviar"}
+                          </span>
+                        </button>
+                      </footer>
+                      {chatError && <p className="inline-alert inline-alert--error" role="alert">{chatError}</p>}
+                    </form>
+                  </section>
+                )}
+              </div>
             </div>
           )}
         </main>

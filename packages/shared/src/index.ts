@@ -80,6 +80,8 @@ export type LocalAgentStatus = {
   installed: boolean;
   version: string | null;
   authenticated: boolean;
+  permissionGranted: boolean;
+  installHint: string;
 };
 
 export type LocalAgentSession = {
@@ -88,6 +90,17 @@ export type LocalAgentSession = {
   running: boolean;
   exitCode: number | null;
   lines: string[];
+};
+
+export type OrchestrationStrategy = "plan-implement-review" | "dual-council";
+
+export type OrchestrationProgressEvent = {
+  sessionId: string;
+  step: number;
+  totalSteps: number;
+  agentKind: LocalAgentKind;
+  roleLabel: string;
+  status: string;
 };
 
 export type ModelProviderKind = "local-cli" | "openai" | "anthropic";

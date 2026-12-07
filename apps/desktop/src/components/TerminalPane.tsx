@@ -30,6 +30,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
   selectedThemeTitle: string;
   onSessionFinished?: (action: TerminalTab["kind"], exitCode: number | null) => void;
   onRequestAction: (action: TiendanubeCliAction) => void;
+  onHideTerminal?: () => void;
 }>(function TerminalPane(
   {
     bridge,
@@ -39,7 +40,8 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
     selectedThemeId,
     selectedThemeTitle,
     onSessionFinished,
-    onRequestAction
+    onRequestAction,
+    onHideTerminal
   },
   ref
 ) {
@@ -439,6 +441,17 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
           >
             <Icon name="trash" />
           </button>
+          {onHideTerminal && (
+            <button
+              className="btn-ghost pty-hide-btn"
+              onClick={onHideTerminal}
+              aria-label="Ocultar terminal"
+              title="Ocultar terminal y mostrar agentes (Ctrl+`)"
+            >
+              <Icon name="eyeOff" />
+              <span>Ocultar</span>
+            </button>
+          )}
         </div>
       </header>
 

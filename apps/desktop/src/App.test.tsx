@@ -47,12 +47,20 @@ function createMockBridge(): StudioBridge {
       { kind: "antigravity", installed: true, version: "1.0.0", authenticated: true, permissionGranted: false }
     ]),
     localAgentSetPermission: vi.fn().mockResolvedValue(undefined),
+    localAgentInstallStart: vi.fn().mockResolvedValue({
+      sessionId: "install-codex-1",
+      kind: "codex",
+      running: false,
+      exitCode: 0,
+      lines: ["$ npm install -g --prefix ~/.local @openai/codex@latest", "added 1 package"]
+    }),
     localAgentAuthStart: vi.fn(),
     localAgentAuthPoll: vi.fn(),
     localAgentAuthInput: vi.fn(),
     localAgentAuthStop: vi.fn(),
     modelProfilesList: vi.fn().mockResolvedValue([
-      { id: "p1", label: "Codex Local", provider: "local-cli", model: "default", agentKind: "codex", hasApiKey: false, enabled: true, createdAt: "1" }
+      { id: "p1", label: "Codex Local", provider: "local-cli", model: "default", agentKind: "codex", hasApiKey: false, enabled: true, createdAt: "1" },
+      { id: "p2", label: "Antigravity (agy)", provider: "local-cli", model: "default", agentKind: "antigravity", hasApiKey: false, enabled: true, createdAt: "2" }
     ]),
     modelProfileCreate: vi.fn(),
     modelProfileToggle: vi.fn(),
@@ -63,7 +71,14 @@ function createMockBridge(): StudioBridge {
     chatSendMessage: vi.fn().mockResolvedValue([
       { id: "m1", sessionId: "c1", role: "user", content: "Revisa header.tpl", providerLabel: null, createdAt: "1" },
       { id: "m2", sessionId: "c1", role: "assistant", content: "Revisado sin publicar", providerLabel: "Codex Local", createdAt: "2" }
-    ])
+    ]),
+    chatOrchestrate: vi.fn().mockResolvedValue([
+      { id: "o1", sessionId: "c1", role: "user", content: "Optimiza header", providerLabel: null, createdAt: "1" },
+      { id: "o2", sessionId: "c1", role: "assistant", content: "Plan listo", providerLabel: "Antigravity (agy) · Planificador", createdAt: "2" },
+      { id: "o3", sessionId: "c1", role: "assistant", content: "Implementado en header.tpl", providerLabel: "Codex CLI · Implementador", createdAt: "3" },
+      { id: "o4", sessionId: "c1", role: "assistant", content: "QA aprobado", providerLabel: "Antigravity (agy) · Revisor QA", createdAt: "4" }
+    ]),
+    onOrchestrationProgress: vi.fn().mockResolvedValue(() => undefined)
   };
 }
 
@@ -132,5 +147,58 @@ describe("Tiendanube CLI Studio", () => {
     expect(await screen.findByText(/La sesión de/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Reconectar mi-tienda/i })).toBeInTheDocument();
     expect((await screen.findAllByText("Local #456")).length).toBeGreaterThan(0);
+  });
+
+  it("permite ocultar la terminal, mostrar agentes y orquestar antigravity + codex", async () => {
+    const user = userEvent.setup();
+    const bridge = createMockBridge();
+    bridge.localAgentStatuses = vi.fn().mockResolvedValue([
+      { kind: "codex", installed: true, version: "0.174.0", authenticated: true, permissionGranted: true },
+      { kind: "claude", installed: false, version: null, authenticated: false, permissionGranted: false },
+      { kind: "antigravity", installed: true, version: "1.5.25", authenticated: true, permissionGranted: true }
+    ]);
+
+    render(<App bridge={bridge} />);
+    expect(await screen.findByText("home.tpl")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Ocultar terminal" }));
+    expect(await screen.findByRole("region", { name: /Estudio de agentes y orquestación/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Orquestación \(agy \+ codex\)/i }));
+    const textarea = screen.getByPlaceholderText(/Describe la tarea para orquestar/i);
+    await user.type(textarea, "Optimiza header");
+    await user.click(screen.getByRole("button", { name: "Orquestar" }));
+
+    await waitFor(() => {
+      expect(bridge.chatOrchestrate).toHaveBeenCalledWith(expect.objectContaining({
+        plannerKind: "antigravity",
+        implementerKind: "codex",
+        prompt: "Optimiza header"
+      }));
+      expect(screen.getByText("QA aprobado")).toBeInTheDocument();
+    });
+  });
+
+  it("habilita instalar Codex CLI desde la vista Agentes tras confirmacion", async () => {
+    const user = userEvent.setup();
+    const bridge = createMockBridge();
+    bridge.localAgentStatuses = vi.fn().mockResolvedValue([
+      { kind: "codex", installed: false, version: null, authenticated: false, permissionGranted: false, installHint: "npm install -g --prefix ~/.local @openai/codex@latest" },
+      { kind: "claude", installed: false, version: null, authenticated: false, permissionGranted: false },
+      { kind: "antigravity", installed: true, version: "1.5.25", authenticated: true, permissionGranted: true }
+    ]);
+
+    render(<App bridge={bridge} />);
+    await user.click(screen.getByRole("button", { name: "Agentes" }));
+
+    const installBtn = await screen.findByRole("button", { name: "Instalar Codex" });
+    await user.click(installBtn);
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Confirmar instalación" }));
+    await waitFor(() => {
+      expect(bridge.localAgentInstallStart).toHaveBeenCalledWith("codex");
+      expect(screen.getByText(/added 1 package/i)).toBeInTheDocument();
+    });
   });
 });

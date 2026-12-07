@@ -90,6 +90,18 @@ export type LocalAgentStatus = {
   version: string | null;
   authenticated: boolean;
   permissionGranted: boolean;
+  installHint?: string;
+};
+
+export type OrchestrationStrategy = "plan-implement-review" | "dual-council";
+
+export type OrchestrationProgressEvent = {
+  sessionId: string;
+  step: number;
+  totalSteps: number;
+  agentKind: LocalAgentKind;
+  roleLabel: string;
+  status: string;
 };
 
 export type LocalAgentSession = {
@@ -158,6 +170,7 @@ export type StudioBridge = {
   onPtyOutput(handler: (event: PtyOutputEvent) => void): Promise<UnlistenFn>;
   localAgentStatuses(): Promise<LocalAgentStatus[]>;
   localAgentSetPermission(kind: LocalAgentKind, granted: boolean): Promise<void>;
+  localAgentInstallStart?(kind: LocalAgentKind): Promise<LocalAgentSession>;
   localAgentAuthStart(kind: LocalAgentKind): Promise<LocalAgentSession>;
   localAgentAuthPoll(sessionId: string): Promise<LocalAgentSession>;
   localAgentAuthInput(sessionId: string, value: string): Promise<void>;
@@ -170,6 +183,21 @@ export type StudioBridge = {
   chatSessionCreate(input: { alias: string; themeId: string; themeTitle: string; title: string; profileId?: string | null }): Promise<ChatSession>;
   chatMessagesList(sessionId: string): Promise<ChatMessage[]>;
   chatSendMessage(input: { sessionId: string; profileId: string; prompt: string; workspacePath?: string; storeAlias: string; themeId: string; themeTitle: string; themeProductive: boolean }): Promise<ChatMessage[]>;
+  chatOrchestrate?(input: {
+    sessionId: string;
+    strategy: OrchestrationStrategy;
+    plannerKind: LocalAgentKind;
+    plannerModel: string;
+    implementerKind: LocalAgentKind;
+    implementerModel: string;
+    prompt: string;
+    workspacePath?: string;
+    storeAlias: string;
+    themeId: string;
+    themeTitle: string;
+    themeProductive: boolean;
+  }): Promise<ChatMessage[]>;
+  onOrchestrationProgress?(handler: (event: OrchestrationProgressEvent) => void): Promise<UnlistenFn>;
 };
 
 const hasTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -199,6 +227,7 @@ export const nativeBridge: StudioBridge = {
   onPtyOutput: (handler) => hasTauri() ? listen<PtyOutputEvent>("pty-output", (event) => handler(event.payload)) : Promise.resolve(() => undefined),
   localAgentStatuses: () => invoke("local_agent_statuses"),
   localAgentSetPermission: (kind, granted) => invoke("local_agent_set_permission", { kind, granted }),
+  localAgentInstallStart: (kind) => invoke("local_agent_install_start", { kind }),
   localAgentAuthStart: (kind) => invoke("local_agent_auth_start", { kind }),
   localAgentAuthPoll: (sessionId) => invoke("local_agent_auth_poll", { sessionId }),
   localAgentAuthInput: (sessionId, value) => invoke("local_agent_auth_input", { sessionId, value }),
@@ -210,5 +239,9 @@ export const nativeBridge: StudioBridge = {
   chatSessionsList: (alias, themeId) => invoke("chat_sessions_list", { alias, themeId }),
   chatSessionCreate: (request) => invoke("chat_session_create", { request }),
   chatMessagesList: (sessionId) => invoke("chat_messages_list", { sessionId }),
-  chatSendMessage: (request) => invoke("chat_send_message", { request })
+  chatSendMessage: (request) => invoke("chat_send_message", { request }),
+  chatOrchestrate: (request) => invoke("chat_orchestrate", { request }),
+  onOrchestrationProgress: (handler) => hasTauri()
+    ? listen<OrchestrationProgressEvent>("orchestration-progress", (event) => handler(event.payload))
+    : Promise.resolve(() => undefined)
 };

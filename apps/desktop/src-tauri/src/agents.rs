@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
+    fs,
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
@@ -9,14 +10,14 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
-use crate::config::enriched_path_env;
+use crate::config::{enriched_path_env, home_dir, resolve_binary};
 use crate::storage::{ChatMessage, CreateModelProfileRequest, ModelProviderKind, StorageState};
 use crate::tiendanube::{
     capture_stream, cli_input_bytes, new_session_id, strip_ansi, validate_cli_input,
 };
-use crate::workspace::{resolve_workspace_root, validate_workspace};
+use crate::workspace::{git_status_for_workspace, resolve_workspace_root, validate_workspace};
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -44,6 +45,48 @@ pub struct LocalAgentStatus {
     pub version: Option<String>,
     pub authenticated: bool,
     pub permission_granted: bool,
+    pub install_hint: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentRoleMode {
+    ReadOnly,
+    WorkspaceWrite,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum OrchestrationStrategy {
+    PlanImplementReview,
+    DualCouncil,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestrateChatRequest {
+    pub session_id: String,
+    pub strategy: OrchestrationStrategy,
+    pub planner_kind: LocalAgentKind,
+    pub planner_model: String,
+    pub implementer_kind: LocalAgentKind,
+    pub implementer_model: String,
+    pub prompt: String,
+    pub workspace_path: Option<String>,
+    pub store_alias: String,
+    pub theme_id: String,
+    pub theme_title: String,
+    pub theme_productive: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestrationProgressEvent {
+    pub session_id: String,
+    pub step: u8,
+    pub total_steps: u8,
+    pub agent_kind: LocalAgentKind,
+    pub role_label: String,
+    pub status: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -107,7 +150,96 @@ pub fn local_agent_binary_name(kind: LocalAgentKind) -> &'static str {
 }
 
 pub fn resolve_local_agent_binary(kind: LocalAgentKind) -> Option<PathBuf> {
-    crate::config::resolve_binary(local_agent_binary_name(kind))
+    resolve_binary(local_agent_binary_name(kind))
+}
+
+pub fn local_agent_install_hint(kind: LocalAgentKind, installed: bool) -> String {
+    match kind {
+        LocalAgentKind::Codex => {
+            #[cfg(target_os = "windows")]
+            {
+                "npm install -g @openai/codex@latest".into()
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                "npm install -g --prefix ~/.local @openai/codex@latest".into()
+            }
+        }
+        LocalAgentKind::Claude => {
+            #[cfg(target_os = "windows")]
+            {
+                "npm install -g @anthropic-ai/claude-code@latest".into()
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                "npm install -g --prefix ~/.local @anthropic-ai/claude-code@latest".into()
+            }
+        }
+        LocalAgentKind::Antigravity => {
+            if installed {
+                "agy update".into()
+            } else {
+                #[cfg(target_os = "windows")]
+                {
+                    "irm https://antigravity.google/cli/install.ps1 | iex".into()
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    "curl -fsSL https://antigravity.google/cli/install.sh | bash".into()
+                }
+            }
+        }
+    }
+}
+
+pub fn local_agent_exec_arguments(
+    kind: LocalAgentKind,
+    model: &str,
+    prompt: &str,
+    role_mode: AgentRoleMode,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    let custom_model = !model.trim().is_empty() && model.trim() != "default";
+    match kind {
+        LocalAgentKind::Codex => {
+            args.push("exec".into());
+            args.push("--skip-git-repo-check".into());
+            args.push("--sandbox".into());
+            args.push(match role_mode {
+                AgentRoleMode::ReadOnly => "read-only".into(),
+                AgentRoleMode::WorkspaceWrite => "workspace-write".into(),
+            });
+            if custom_model {
+                args.push("--model".into());
+                args.push(model.trim().to_owned());
+            }
+            args.push(prompt.to_owned());
+        }
+        LocalAgentKind::Claude => {
+            args.push("-p".into());
+            args.push(prompt.to_owned());
+            if custom_model {
+                args.push("--model".into());
+                args.push(model.trim().to_owned());
+            }
+        }
+        LocalAgentKind::Antigravity => {
+            args.push("-p".into());
+            args.push(prompt.to_owned());
+            args.push("--output-format".into());
+            args.push("text".into());
+            args.push("--mode".into());
+            args.push(match role_mode {
+                AgentRoleMode::ReadOnly => "plan".into(),
+                AgentRoleMode::WorkspaceWrite => "accept-edits".into(),
+            });
+            if custom_model {
+                args.push("--model".into());
+                args.push(model.trim().to_owned());
+            }
+        }
+    }
+    args
 }
 
 pub fn local_agent_auth_arguments(kind: LocalAgentKind) -> &'static [&'static str] {
@@ -181,10 +313,14 @@ fn local_agent_status_blocking(kind: LocalAgentKind, permission_granted: bool) -
             version: None,
             authenticated: false,
             permission_granted,
+            install_hint: local_agent_install_hint(kind, false),
         };
     };
     let version = command_output_with_timeout(
-        Command::new(&binary).arg("--version").env("NO_COLOR", "1"),
+        Command::new(&binary)
+            .arg("--version")
+            .env("NO_COLOR", "1")
+            .env("PATH", enriched_path_env()),
         Duration::from_secs(3),
     )
     .ok()
@@ -202,7 +338,8 @@ fn local_agent_status_blocking(kind: LocalAgentKind, permission_granted: bool) -
     let status = command_output_with_timeout(
         Command::new(&binary)
             .args(local_agent_status_arguments(kind))
-            .env("NO_COLOR", "1"),
+            .env("NO_COLOR", "1")
+            .env("PATH", enriched_path_env()),
         Duration::from_secs(8),
     );
     let authenticated = match (kind, status) {
@@ -219,6 +356,7 @@ fn local_agent_status_blocking(kind: LocalAgentKind, permission_granted: bool) -
         version,
         authenticated,
         permission_granted,
+        install_hint: local_agent_install_hint(kind, true),
     }
 }
 
@@ -338,14 +476,12 @@ fn local_agent_session_snapshot(
     })
 }
 
-#[tauri::command]
-pub fn local_agent_auth_start(
+fn spawn_agent_session(
     kind: LocalAgentKind,
-    state: State<'_, LocalAgentState>,
-    storage: State<'_, StorageState>,
+    mut command: Command,
+    state: &State<'_, LocalAgentState>,
+    initial_line: Option<String>,
 ) -> Result<LocalAgentSession, String> {
-    let binary = resolve_local_agent_binary(kind).ok_or("local_agent_not_installed")?;
-    let root = resolve_workspace_root(&storage)?;
     let mut sessions = state
         .sessions
         .lock()
@@ -354,17 +490,16 @@ pub fn local_agent_auth_start(
     if sessions.len() >= 3 {
         return Err("local_agent_session_limit".into());
     }
-    let mut child = Command::new(binary)
-        .args(local_agent_auth_arguments(kind))
-        .current_dir(root)
+    let mut child = command
         .env("NO_COLOR", "1")
+        .env("PATH", enriched_path_env())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| "local_agent_start_failed")?;
     let stdin = child.stdin.take();
-    let lines = Arc::new(Mutex::new(Vec::new()));
+    let lines = Arc::new(Mutex::new(initial_line.into_iter().collect()));
     if let Some(stdout) = child.stdout.take() {
         capture_stream(stdout, Arc::clone(&lines));
     }
@@ -385,6 +520,91 @@ pub fn local_agent_auth_start(
         .get_mut(&session_id)
         .ok_or("local_agent_session_missing")?;
     local_agent_session_snapshot(&session_id, entry)
+}
+
+#[tauri::command]
+pub fn local_agent_install_start(
+    kind: LocalAgentKind,
+    state: State<'_, LocalAgentState>,
+    storage: State<'_, StorageState>,
+) -> Result<LocalAgentSession, String> {
+    let root = resolve_workspace_root(&storage)?;
+    let local_prefix = home_dir().join(".local");
+    let _ = fs::create_dir_all(local_prefix.join("bin"));
+    let installed_binary = resolve_local_agent_binary(kind);
+    let hint = local_agent_install_hint(kind, installed_binary.is_some());
+
+    let mut command = match kind {
+        LocalAgentKind::Codex | LocalAgentKind::Claude => {
+            let npm = resolve_binary("npm").ok_or("npm_not_installed")?;
+            let package = if kind == LocalAgentKind::Codex {
+                "@openai/codex@latest"
+            } else {
+                "@anthropic-ai/claude-code@latest"
+            };
+            let mut cmd = Command::new(npm);
+            #[cfg(target_os = "windows")]
+            cmd.args(["install", "-g", package]);
+            #[cfg(not(target_os = "windows"))]
+            cmd.args([
+                "install",
+                "-g",
+                "--prefix",
+                &local_prefix.to_string_lossy(),
+                package,
+            ]);
+            cmd
+        }
+        LocalAgentKind::Antigravity => {
+            if let Some(agy) = installed_binary {
+                let mut cmd = Command::new(agy);
+                cmd.arg("update");
+                cmd
+            } else {
+                #[cfg(target_os = "windows")]
+                {
+                    let ps = resolve_binary("powershell").ok_or("powershell_not_installed")?;
+                    let mut cmd = Command::new(ps);
+                    cmd.args([
+                        "-NoProfile",
+                        "-Command",
+                        "irm https://antigravity.google/cli/install.ps1 | iex",
+                    ]);
+                    cmd
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let bash = resolve_binary("bash").ok_or("bash_not_installed")?;
+                    if resolve_binary("curl").is_none() {
+                        return Err("curl_not_installed".into());
+                    }
+                    let mut cmd = Command::new(bash);
+                    cmd.args([
+                        "-lc",
+                        "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+                    ]);
+                    cmd
+                }
+            }
+        }
+    };
+    command.current_dir(root);
+    spawn_agent_session(kind, command, &state, Some(format!("$ {hint}")))
+}
+
+#[tauri::command]
+pub fn local_agent_auth_start(
+    kind: LocalAgentKind,
+    state: State<'_, LocalAgentState>,
+    storage: State<'_, StorageState>,
+) -> Result<LocalAgentSession, String> {
+    let binary = resolve_local_agent_binary(kind).ok_or("local_agent_not_installed")?;
+    let root = resolve_workspace_root(&storage)?;
+    let mut command = Command::new(binary);
+    command
+        .args(local_agent_auth_arguments(kind))
+        .current_dir(root);
+    spawn_agent_session(kind, command, &state, None)
 }
 
 #[tauri::command]
@@ -450,8 +670,14 @@ pub fn local_agent_auth_stop(
     local_agent_session_snapshot(&session_id, entry)
 }
 
-fn build_theme_system_context(request: &SendChatMessageRequest, workspace: &Path) -> String {
-    let pub_state = if request.theme_productive {
+fn format_theme_system_context(
+    store_alias: &str,
+    theme_title: &str,
+    theme_id: &str,
+    theme_productive: bool,
+    workspace: &Path,
+) -> String {
+    let pub_state = if theme_productive {
         "LIVE (publicada)"
     } else {
         "NO LIVE (borrador)"
@@ -463,48 +689,43 @@ fn build_theme_system_context(request: &SendChatMessageRequest, workspace: &Path
          - Plantilla: {} (#{}, {})\n\
          - Workspace local: {}\n\
          Reglas estrictas: responde en español; nunca ejecutes `tiendanube theme watch`, `theme fork` ni publiques cambios a producción sin confirmación explícita del usuario.",
-        request.store_alias,
-        request.theme_title,
-        request.theme_id,
+        store_alias,
+        theme_title,
+        theme_id,
         pub_state,
         workspace.display()
     )
 }
 
-fn execute_local_cli_turn(
+fn build_theme_system_context(request: &SendChatMessageRequest, workspace: &Path) -> String {
+    format_theme_system_context(
+        &request.store_alias,
+        &request.theme_title,
+        &request.theme_id,
+        request.theme_productive,
+        workspace,
+    )
+}
+
+fn execute_local_cli_turn_with_role(
     kind: LocalAgentKind,
     model: &str,
     full_prompt: &str,
     workspace: &Path,
+    role_mode: AgentRoleMode,
 ) -> Result<String, String> {
     let binary = resolve_local_agent_binary(kind).ok_or("local_agent_not_installed")?;
     let mut command = Command::new(binary);
     command
         .current_dir(workspace)
         .env("NO_COLOR", "1")
-        .env("PATH", enriched_path_env());
-
-    match kind {
-        LocalAgentKind::Codex => {
-            command.arg("exec");
-            if !model.trim().is_empty() && model != "default" {
-                command.args(["--model", model]);
-            }
-            command.arg(full_prompt);
-        }
-        LocalAgentKind::Claude => {
-            command.args(["-p", full_prompt]);
-            if !model.trim().is_empty() && model != "default" {
-                command.args(["--model", model]);
-            }
-        }
-        LocalAgentKind::Antigravity => {
-            command.args(["-p", full_prompt, "--output-format", "text"]);
-            if !model.trim().is_empty() && model != "default" {
-                command.args(["--model", model]);
-            }
-        }
-    }
+        .env("PATH", enriched_path_env())
+        .args(local_agent_exec_arguments(
+            kind,
+            model,
+            full_prompt,
+            role_mode,
+        ));
 
     let (success, stdout, stderr) =
         command_output_with_timeout(&mut command, Duration::from_secs(300))?;
@@ -526,6 +747,21 @@ fn execute_local_cli_turn(
     } else {
         text
     })
+}
+
+fn execute_local_cli_turn(
+    kind: LocalAgentKind,
+    model: &str,
+    full_prompt: &str,
+    workspace: &Path,
+) -> Result<String, String> {
+    execute_local_cli_turn_with_role(
+        kind,
+        model,
+        full_prompt,
+        workspace,
+        AgentRoleMode::WorkspaceWrite,
+    )
 }
 
 async fn execute_openai_turn(
@@ -728,6 +964,280 @@ pub async fn chat_send_message(
     storage.list_chat_messages(&request.session_id)
 }
 
+fn validate_orchestration_agent(
+    storage: &StorageState,
+    kind: LocalAgentKind,
+) -> Result<(), String> {
+    if resolve_local_agent_binary(kind).is_none() {
+        return Err(format!(
+            "{} no está instalado localmente. Instálalo primero desde Agentes.",
+            agent_display_label(kind)
+        ));
+    }
+    let granted = storage.get_preference(&permission_key(kind))?.as_deref() == Some("granted");
+    if !granted {
+        return Err(format!(
+            "Falta otorgar permiso local a {}. Actívalo desde Agentes.",
+            agent_display_label(kind)
+        ));
+    }
+    Ok(())
+}
+
+fn emit_orchestration_progress(
+    app: &AppHandle,
+    session_id: &str,
+    step: u8,
+    total_steps: u8,
+    agent_kind: LocalAgentKind,
+    role_label: &str,
+    status: &str,
+) {
+    let _ = app.emit(
+        "orchestration-progress",
+        OrchestrationProgressEvent {
+            session_id: session_id.to_owned(),
+            step,
+            total_steps,
+            agent_kind,
+            role_label: role_label.to_owned(),
+            status: status.to_owned(),
+        },
+    );
+}
+
+fn workspace_diff_summary(root: &Path, workspace: &Path) -> String {
+    let workspace_str = workspace.to_string_lossy();
+    match git_status_for_workspace(root, &workspace_str) {
+        Ok(status) if status.is_repo => {
+            if status.files.is_empty() {
+                "Repositorio Git detectado: sin cambios pendientes en working tree.".into()
+            } else {
+                let files = status
+                    .files
+                    .iter()
+                    .take(25)
+                    .map(|f| format!("{} {}", f.status, f.path))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let snippet: String = status.diff.chars().take(6000).collect();
+                format!("Archivos modificados (git status):\n{files}\n\nExtracto diff:\n{snippet}")
+            }
+        }
+        _ => "El workspace no tiene repositorio Git inicializado; inspecciona los archivos directamente.".into(),
+    }
+}
+
+#[tauri::command]
+pub async fn chat_orchestrate(
+    request: OrchestrateChatRequest,
+    app: AppHandle,
+    storage: State<'_, StorageState>,
+) -> Result<Vec<ChatMessage>, String> {
+    let prompt = request.prompt.trim().to_owned();
+    if prompt.is_empty() || prompt.len() > 20_000 {
+        return Err("invalid_chat_prompt".into());
+    }
+    let _session = storage.get_chat_session(&request.session_id)?;
+    validate_orchestration_agent(&storage, request.planner_kind)?;
+    validate_orchestration_agent(&storage, request.implementer_kind)?;
+
+    let root = resolve_workspace_root(&storage)?;
+    let workspace = match request.workspace_path.as_deref().map(str::trim) {
+        Some(path) if !path.is_empty() => validate_workspace(&root, path)?,
+        _ => root.clone(),
+    };
+    let system_context = format_theme_system_context(
+        &request.store_alias,
+        &request.theme_title,
+        &request.theme_id,
+        request.theme_productive,
+        &workspace,
+    );
+
+    storage.append_chat_message(&request.session_id, "user", &prompt, None)?;
+
+    let (step1_role, step2_role, step3_role, step2_mode) = match request.strategy {
+        OrchestrationStrategy::PlanImplementReview => (
+            "Planificador",
+            "Implementador",
+            "Revisor QA",
+            AgentRoleMode::WorkspaceWrite,
+        ),
+        OrchestrationStrategy::DualCouncil => (
+            "Propuesta A",
+            "Propuesta B",
+            "Síntesis Dual",
+            AgentRoleMode::ReadOnly,
+        ),
+    };
+
+    // Step 1: Planner / Propuesta A (ReadOnly)
+    emit_orchestration_progress(
+        &app,
+        &request.session_id,
+        1,
+        3,
+        request.planner_kind,
+        step1_role,
+        &format!(
+            "Paso 1/3 · {} ({}) analizando…",
+            agent_display_label(request.planner_kind),
+            step1_role
+        ),
+    );
+    let step1_prompt = match request.strategy {
+        OrchestrationStrategy::PlanImplementReview => format!(
+            "{system_context}\n\nRol asignado: {step1_role} (SOLO lectura/análisis, NO edites archivos todavía).\n\
+             Inspecciona el workspace y entrega un plan concreto para que el implementador lo ejecute: \
+             objetivo, archivos afectados, riesgos (responsive, SEO, accesibilidad, rendimiento) y validaciones.\n\n\
+             Solicitud del usuario:\n{prompt}"
+        ),
+        OrchestrationStrategy::DualCouncil => format!(
+            "{system_context}\n\nRol asignado: {step1_role} (SOLO lectura, NO modifiques archivos).\n\
+             Formula tu diagnóstico técnico independiente y solución recomendada basada en los archivos reales.\n\n\
+             Solicitud del usuario:\n{prompt}"
+        ),
+    };
+    let planner_kind = request.planner_kind;
+    let planner_model = request.planner_model.clone();
+    let ws1 = workspace.clone();
+    let step1_out = tauri::async_runtime::spawn_blocking(move || {
+        execute_local_cli_turn_with_role(
+            planner_kind,
+            &planner_model,
+            &step1_prompt,
+            &ws1,
+            AgentRoleMode::ReadOnly,
+        )
+    })
+    .await
+    .map_err(|_| "local_agent_join_failed")??;
+
+    let step1_label = format!(
+        "{} · {}",
+        agent_display_label(request.planner_kind),
+        step1_role
+    );
+    storage.append_chat_message(
+        &request.session_id,
+        "assistant",
+        &step1_out,
+        Some(&step1_label),
+    )?;
+
+    // Step 2: Implementer / Propuesta B
+    emit_orchestration_progress(
+        &app,
+        &request.session_id,
+        2,
+        3,
+        request.implementer_kind,
+        step2_role,
+        &format!(
+            "Paso 2/3 · {} ({}) ejecutando…",
+            agent_display_label(request.implementer_kind),
+            step2_role
+        ),
+    );
+    let step2_prompt = match request.strategy {
+        OrchestrationStrategy::PlanImplementReview => format!(
+            "{system_context}\n\nRol asignado: {step2_role}.\n\
+             Implementa únicamente los cambios locales necesarios en el workspace según el plan aprobado y reporta qué archivos cambiaste y qué verificaste.\n\n\
+             Solicitud del usuario:\n{prompt}\n\n\
+             Plan del {step1_role} ({}):\n{step1_out}",
+            agent_display_label(request.planner_kind)
+        ),
+        OrchestrationStrategy::DualCouncil => format!(
+            "{system_context}\n\nRol asignado: {step2_role} (SOLO lectura, NO modifiques archivos).\n\
+             Sin copiar al otro participante, inspecciona el workspace y presenta tu propia propuesta técnica, alternativas y riesgos.\n\n\
+             Solicitud del usuario:\n{prompt}"
+        ),
+    };
+    let impl_kind = request.implementer_kind;
+    let impl_model = request.implementer_model.clone();
+    let ws2 = workspace.clone();
+    let step2_out = tauri::async_runtime::spawn_blocking(move || {
+        execute_local_cli_turn_with_role(impl_kind, &impl_model, &step2_prompt, &ws2, step2_mode)
+    })
+    .await
+    .map_err(|_| "local_agent_join_failed")??;
+
+    let step2_label = format!(
+        "{} · {}",
+        agent_display_label(request.implementer_kind),
+        step2_role
+    );
+    storage.append_chat_message(
+        &request.session_id,
+        "assistant",
+        &step2_out,
+        Some(&step2_label),
+    )?;
+
+    // Step 3: Reviewer / Síntesis Dual (ReadOnly, grounded with git diff if present)
+    emit_orchestration_progress(
+        &app,
+        &request.session_id,
+        3,
+        3,
+        request.planner_kind,
+        step3_role,
+        &format!(
+            "Paso 3/3 · {} ({}) verificando…",
+            agent_display_label(request.planner_kind),
+            step3_role
+        ),
+    );
+    let diff_evidence = workspace_diff_summary(&root, &workspace);
+    let step3_prompt = match request.strategy {
+        OrchestrationStrategy::PlanImplementReview => format!(
+            "{system_context}\n\nRol asignado: {step3_role} (SOLO lectura, NO modifiques archivos).\n\
+             Revisa críticamente el trabajo realizado por {} verificando los archivos locales y el estado Git real. \
+             Resume qué cambió, señala posibles errores o riesgos (responsive, SEO, accesibilidad, rendimiento) y qué pruebas faltan.\n\n\
+             Solicitud original:\n{prompt}\n\n\
+             Reporte del {step2_role}:\n{step2_out}\n\n\
+             Evidencia real del workspace:\n{diff_evidence}",
+            agent_display_label(request.implementer_kind)
+        ),
+        OrchestrationStrategy::DualCouncil => format!(
+            "{system_context}\n\nRol asignado: {step3_role} (SOLO lectura, NO modifiques archivos).\n\
+             Contrasta ambas propuestas independientes (A y B), señala coincidencias, desacuerdos, objeciones con evidencia de archivo y entrega la recomendación final.\n\n\
+             Solicitud original:\n{prompt}\n\n\
+             {step1_label}:\n{step1_out}\n\n\
+             {step2_label}:\n{step2_out}"
+        ),
+    };
+    let rev_kind = request.planner_kind;
+    let rev_model = request.planner_model.clone();
+    let ws3 = workspace.clone();
+    let step3_out = tauri::async_runtime::spawn_blocking(move || {
+        execute_local_cli_turn_with_role(
+            rev_kind,
+            &rev_model,
+            &step3_prompt,
+            &ws3,
+            AgentRoleMode::ReadOnly,
+        )
+    })
+    .await
+    .map_err(|_| "local_agent_join_failed")??;
+
+    let step3_label = format!(
+        "{} · {}",
+        agent_display_label(request.planner_kind),
+        step3_role
+    );
+    storage.append_chat_message(
+        &request.session_id,
+        "assistant",
+        &step3_out,
+        Some(&step3_label),
+    )?;
+
+    storage.list_chat_messages(&request.session_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -745,6 +1255,69 @@ mod tests {
         assert_eq!(
             local_agent_auth_arguments(LocalAgentKind::Antigravity),
             ["acp", "--login"]
+        );
+    }
+
+    #[test]
+    fn builds_role_safe_execution_arguments_for_codex_and_antigravity() {
+        assert_eq!(
+            local_agent_exec_arguments(
+                LocalAgentKind::Codex,
+                "default",
+                "revisa header",
+                AgentRoleMode::ReadOnly
+            ),
+            [
+                "exec",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "revisa header"
+            ]
+        );
+        assert_eq!(
+            local_agent_exec_arguments(
+                LocalAgentKind::Codex,
+                "gpt-5-codex",
+                "edita hero",
+                AgentRoleMode::WorkspaceWrite
+            ),
+            [
+                "exec",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "workspace-write",
+                "--model",
+                "gpt-5-codex",
+                "edita hero"
+            ]
+        );
+        assert_eq!(
+            local_agent_exec_arguments(
+                LocalAgentKind::Antigravity,
+                "default",
+                "planifica",
+                AgentRoleMode::ReadOnly
+            ),
+            [
+                "-p",
+                "planifica",
+                "--output-format",
+                "text",
+                "--mode",
+                "plan"
+            ]
+        );
+    }
+
+    #[test]
+    fn exposes_official_install_hints() {
+        assert!(local_agent_install_hint(LocalAgentKind::Codex, false).contains("@openai/codex"));
+        assert!(local_agent_install_hint(LocalAgentKind::Antigravity, false)
+            .contains("antigravity.google"));
+        assert_eq!(
+            local_agent_install_hint(LocalAgentKind::Antigravity, true),
+            "agy update"
         );
     }
 
