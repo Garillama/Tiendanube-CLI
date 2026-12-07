@@ -24,6 +24,7 @@ export type TerminalPaneHandle = {
 export const TerminalPane = forwardRef<TerminalPaneHandle, {
   bridge: StudioBridge;
   workspacePath: string;
+  autoStartReady: boolean;
   selectedAlias: string;
   selectedThemeId: string;
   selectedThemeTitle: string;
@@ -33,6 +34,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
   {
     bridge,
     workspacePath,
+    autoStartReady,
     selectedAlias,
     selectedThemeId,
     selectedThemeTitle,
@@ -47,6 +49,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
 
   const containerRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const instancesRef = useRef<Map<string, { term: Terminal; fit: FitAddon }>>(new Map());
+  const pendingOutputRef = useRef<Map<string, string[]>>(new Map());
   const tabsRef = useRef<TerminalTab[]>([]);
   const autoBootstrappedRef = useRef(false);
   const finishedCallbackRef = useRef(onSessionFinished);
@@ -134,6 +137,13 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
     try {
       term.open(element);
       fit.fit();
+      const buffered = pendingOutputRef.current.get(tab.sessionId);
+      if (buffered?.length) {
+        for (const chunk of buffered) {
+          term.write(chunk);
+        }
+        pendingOutputRef.current.delete(tab.sessionId);
+      }
       term.focus();
     } catch {
       // jsdom
@@ -153,12 +163,17 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
     let unlisten: (() => void) | undefined;
     void bridge.onPtyOutput((event) => {
       const target = tabsRef.current.find((item) => item.sessionId === event.sessionId);
-      if (!target) return;
-      const instance = instancesRef.current.get(target.id);
-      if (event.chunk && instance) {
-        instance.term.write(event.chunk);
+      const instance = target ? instancesRef.current.get(target.id) : undefined;
+      if (event.chunk) {
+        if (instance) {
+          instance.term.write(event.chunk);
+        } else {
+          const list = pendingOutputRef.current.get(event.sessionId) ?? [];
+          list.push(event.chunk);
+          pendingOutputRef.current.set(event.sessionId, list);
+        }
       }
-      if (!event.running) {
+      if (!event.running && target) {
         setTabs((current) =>
           current.map((item) =>
             item.sessionId === event.sessionId
@@ -278,10 +293,10 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, {
   }), [launchTiendanube, openShellTab, sendCommand]);
 
   useEffect(() => {
-    if (autoBootstrappedRef.current || !workspacePath) return;
+    if (autoBootstrappedRef.current || !autoStartReady || !workspacePath) return;
     autoBootstrappedRef.current = true;
     void openShellTab(workspacePath);
-  }, [openShellTab, workspacePath]);
+  }, [autoStartReady, openShellTab, workspacePath]);
 
   const closeTab = async (tab: TerminalTab) => {
     if (tab.running) {

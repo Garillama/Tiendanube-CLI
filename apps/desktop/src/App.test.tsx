@@ -75,7 +75,10 @@ describe("Tiendanube CLI Studio", () => {
     expect(screen.getAllByText("NO LIVE").length).toBeGreaterThan(0);
 
     await waitFor(() => {
-      expect(bridge.ptyStart).toHaveBeenCalledWith(expect.objectContaining({ mode: "shell" }));
+      expect(bridge.ptyStart).toHaveBeenCalledWith(expect.objectContaining({
+        mode: "shell",
+        workspacePath: "/home/dev/tiendanube-workspaces/mi-tienda/theme-456"
+      }));
     });
 
     await user.click(screen.getByRole("button", { name: "Split" }));

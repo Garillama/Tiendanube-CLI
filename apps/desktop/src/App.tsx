@@ -48,10 +48,12 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
 
   const [stores, setStores] = useState<TiendanubeStore[]>([]);
   const [storesLoading, setStoresLoading] = useState(false);
+  const [storesBooted, setStoresBooted] = useState(false);
   const [selectedAlias, setSelectedAlias] = useState("");
 
   const [themes, setThemes] = useState<TiendanubeTheme[]>([]);
   const [themesLoading, setThemesLoading] = useState(false);
+  const [themesBooted, setThemesBooted] = useState(false);
   const [selectedThemeId, setSelectedThemeId] = useState("");
   const [themeWorkspacePath, setThemeWorkspacePath] = useState("");
 
@@ -124,6 +126,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
       setCliError(error instanceof Error ? error.message : "No se pudieron cargar las tiendas autorizadas");
     } finally {
       setStoresLoading(false);
+      setStoresBooted(true);
     }
   }, [bridge]);
 
@@ -179,7 +182,10 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
     }).catch((error) => {
       if (active) setCliError(error instanceof Error ? error.message : "No se pudieron listar las plantillas");
     }).finally(() => {
-      if (active) setThemesLoading(false);
+      if (active) {
+        setThemesLoading(false);
+        setThemesBooted(true);
+      }
     });
     return () => { active = false; };
   }, [bridge, cliStatus?.multiStore, selectedAlias]);
@@ -275,8 +281,27 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
 
   const handlePtyFinished = useCallback((kind: TerminalTab["kind"]) => {
     if (kind === "login") void loadStores();
-    if (kind === "pull" && themeWorkspacePath) void refreshWorkspaceInspector(themeWorkspacePath);
+    if (themeWorkspacePath) void refreshWorkspaceInspector(themeWorkspacePath);
   }, [loadStores, refreshWorkspaceInspector, themeWorkspacePath]);
+
+  const terminalAutoStartReady = Boolean(
+    cliStatus &&
+    workspaceRoot &&
+    (
+      !cliStatus.multiStore ||
+      (
+        storesBooted &&
+        (stores.length === 0 || (themesBooted && (themes.length === 0 || Boolean(themeWorkspacePath))))
+      )
+    )
+  );
+
+  useEffect(() => {
+    if (!themeWorkspacePath) return;
+    const onFocus = () => void refreshWorkspaceInspector(themeWorkspacePath);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshWorkspaceInspector, themeWorkspacePath]);
 
   const createNewSession = useCallback(async () => {
     if (!selectedAlias || !selectedTheme) return;
@@ -618,6 +643,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
                   ref={terminalRef}
                   bridge={bridge}
                   workspacePath={themeWorkspacePath || workspaceRoot}
+                  autoStartReady={terminalAutoStartReady}
                   selectedAlias={selectedAlias}
                   selectedThemeId={selectedThemeId}
                   selectedThemeTitle={selectedTheme?.title ?? ""}
@@ -705,7 +731,7 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
             onSelectFile={(entry) => void openFilePreview(entry)}
             onClosePreview={() => setPreviewFile(null)}
             onInitGit={() => void initLocalGit()}
-            onRefreshGit={() => themeWorkspacePath && void refreshWorkspaceInspector(themeWorkspacePath)}
+            onRefresh={() => themeWorkspacePath && void refreshWorkspaceInspector(themeWorkspacePath)}
           />
         )}
       </div>

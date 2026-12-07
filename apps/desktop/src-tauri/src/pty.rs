@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     io::{Read, Write},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     thread,
 };
 use tauri::{AppHandle, Emitter, State};
@@ -59,7 +59,7 @@ struct PtySessionEntry {
     cwd: String,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
-    child: Box<dyn Child + Send + Sync>,
+    child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
 }
 
 #[derive(Default)]
@@ -71,9 +71,11 @@ impl Drop for PtyState {
     fn drop(&mut self) {
         if let Ok(mut sessions) = self.sessions.lock() {
             for entry in sessions.values_mut() {
-                if entry.child.try_wait().ok().flatten().is_none() {
-                    let _ = entry.child.kill();
-                    let _ = entry.child.wait();
+                if let Ok(mut child) = entry.child.lock() {
+                    if child.try_wait().ok().flatten().is_none() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
                 }
             }
         }
@@ -157,10 +159,11 @@ pub fn pty_start(
         })
         .map_err(|_| "pty_open_failed")?;
 
-    let child = pair
-        .slave
-        .spawn_command(command)
-        .map_err(|_| "pty_spawn_failed")?;
+    let child = Arc::new(Mutex::new(
+        pair.slave
+            .spawn_command(command)
+            .map_err(|_| "pty_spawn_failed")?,
+    ));
     drop(pair.slave);
 
     let mut reader = pair
@@ -181,7 +184,14 @@ pub fn pty_start(
 
     {
         let mut sessions = state.sessions.lock().map_err(|_| "pty_state_unavailable")?;
-        sessions.retain(|_, entry| entry.child.try_wait().ok().flatten().is_none());
+        sessions.retain(|_, entry| {
+            entry
+                .child
+                .lock()
+                .ok()
+                .and_then(|mut c| c.try_wait().ok().flatten())
+                .is_none()
+        });
         if sessions.len() >= 6 {
             return Err("pty_session_limit".into());
         }
@@ -192,7 +202,7 @@ pub fn pty_start(
                 cwd: cwd_display,
                 master: pair.master,
                 writer,
-                child,
+                child: Arc::clone(&child),
             },
         );
     }
@@ -218,13 +228,18 @@ pub fn pty_start(
                 Err(_) => break,
             }
         }
+        let exit_code = child
+            .lock()
+            .ok()
+            .and_then(|mut c| c.wait().ok())
+            .map(|status| status.exit_code() as i32);
         let _ = app.emit(
             "pty-output",
             PtyOutputEvent {
                 session_id: emit_session_id,
                 chunk: String::new(),
                 running: false,
-                exit_code: Some(0),
+                exit_code,
             },
         );
     });
@@ -278,15 +293,15 @@ pub fn pty_stop(session_id: String, state: State<'_, PtyState>) -> Result<PtySes
     let entry = sessions
         .get_mut(&session_id)
         .ok_or("pty_session_not_found")?;
-    if entry
-        .child
+    let mut child = entry.child.lock().map_err(|_| "pty_status_unavailable")?;
+    if child
         .try_wait()
         .map_err(|_| "pty_status_unavailable")?
         .is_none()
     {
-        let _ = entry.child.kill();
+        let _ = child.kill();
     }
-    let status = entry.child.wait().ok();
+    let status = child.wait().ok();
     Ok(PtySessionInfo {
         session_id,
         title: entry.title.clone(),

@@ -44,7 +44,7 @@ export function InspectorPane({
   onSelectFile,
   onClosePreview,
   onInitGit,
-  onRefreshGit
+  onRefresh
 }: {
   files: WorkspaceFileEntry[];
   previewFile: WorkspaceFileContent | null;
@@ -53,7 +53,7 @@ export function InspectorPane({
   onSelectFile: (entry: WorkspaceFileEntry) => void;
   onClosePreview: () => void;
   onInitGit: () => void;
-  onRefreshGit: () => void;
+  onRefresh: () => void;
 }) {
   const [tab, setTab] = useState<"files" | "git">("files");
   const [filter, setFilter] = useState("");
@@ -74,7 +74,7 @@ export function InspectorPane({
           className={tab === "git" ? "is-active" : ""}
           onClick={() => {
             setTab("git");
-            onRefreshGit();
+            onRefresh();
           }}
         >
           <Icon name="git" />
@@ -85,14 +85,19 @@ export function InspectorPane({
 
       {tab === "files" ? (
         <div className="inspector-body">
-          <div className="inspector-search-wrap">
-            <Icon name="search" />
-            <input
-              value={filter}
-              onChange={(event) => setFilter(event.target.value)}
-              placeholder="Filtrar archivos del tema…"
-              aria-label="Filtrar archivos"
-            />
+          <div className="inspector-search-row">
+            <div className="inspector-search-wrap">
+              <Icon name="search" />
+              <input
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+                placeholder="Filtrar archivos del tema…"
+                aria-label="Filtrar archivos"
+              />
+            </div>
+            <button className="icon-btn" onClick={onRefresh} title="Actualizar archivos" aria-label="Actualizar archivos">
+              <Icon name="refresh" />
+            </button>
           </div>
 
           <ul className="file-tree">
