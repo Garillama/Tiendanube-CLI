@@ -11,7 +11,8 @@ use std::{
 };
 use tauri::State;
 
-use crate::storage::{ChatMessage, ModelProviderKind, StorageState};
+use crate::config::enriched_path_env;
+use crate::storage::{ChatMessage, CreateModelProfileRequest, ModelProviderKind, StorageState};
 use crate::tiendanube::{
     capture_stream, cli_input_bytes, new_session_id, strip_ansi, validate_cli_input,
 };
@@ -252,6 +253,52 @@ pub async fn local_agent_statuses(
     .map_err(|_| "local_agent_status_failed".into())
 }
 
+fn agent_display_label(kind: LocalAgentKind) -> &'static str {
+    match kind {
+        LocalAgentKind::Codex => "Codex CLI",
+        LocalAgentKind::Claude => "Claude Code",
+        LocalAgentKind::Antigravity => "Antigravity (agy)",
+    }
+}
+
+pub fn ensure_profile_for_local_agent(storage: &StorageState, kind: LocalAgentKind) {
+    let Ok(profiles) = storage.list_profiles() else {
+        return;
+    };
+    let exists = profiles.iter().any(|profile| {
+        profile.provider == ModelProviderKind::LocalCli
+            && profile.agent_kind.as_deref() == Some(kind.as_str())
+    });
+    if !exists {
+        let _ = storage.create_profile(CreateModelProfileRequest {
+            label: agent_display_label(kind).into(),
+            provider: ModelProviderKind::LocalCli,
+            model: "default".into(),
+            agent_kind: Some(kind.as_str().into()),
+            api_key: None,
+            enabled: Some(true),
+        });
+    }
+}
+
+pub fn sync_granted_agent_profiles(storage: &StorageState) {
+    for kind in [
+        LocalAgentKind::Antigravity,
+        LocalAgentKind::Claude,
+        LocalAgentKind::Codex,
+    ] {
+        let granted = storage
+            .get_preference(&permission_key(kind))
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("granted");
+        if granted && resolve_local_agent_binary(kind).is_some() {
+            ensure_profile_for_local_agent(storage, kind);
+        }
+    }
+}
+
 #[tauri::command]
 pub fn local_agent_set_permission(
     kind: LocalAgentKind,
@@ -259,7 +306,11 @@ pub fn local_agent_set_permission(
     storage: State<'_, StorageState>,
 ) -> Result<(), String> {
     if granted {
-        storage.set_preference(&permission_key(kind), "granted")
+        storage.set_preference(&permission_key(kind), "granted")?;
+        if resolve_local_agent_binary(kind).is_some() {
+            ensure_profile_for_local_agent(&storage, kind);
+        }
+        Ok(())
     } else {
         storage.delete_preference(&permission_key(kind))
     }
@@ -428,7 +479,10 @@ fn execute_local_cli_turn(
 ) -> Result<String, String> {
     let binary = resolve_local_agent_binary(kind).ok_or("local_agent_not_installed")?;
     let mut command = Command::new(binary);
-    command.current_dir(workspace).env("NO_COLOR", "1");
+    command
+        .current_dir(workspace)
+        .env("NO_COLOR", "1")
+        .env("PATH", enriched_path_env());
 
     match kind {
         LocalAgentKind::Codex => {
@@ -609,7 +663,31 @@ pub async fn chat_send_message(
                 return Err("agent_permission_required".into());
             }
             let model = profile_secret.profile.model.clone();
-            let combined = format!("{system_context}\n\nSolicitud del usuario:\n{prompt}");
+            let recent_history = history
+                .iter()
+                .rev()
+                .take(8)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .filter(|item| matches!(item.role.as_str(), "user" | "assistant"))
+                .map(|item| {
+                    let speaker = if item.role == "user" {
+                        "Usuario"
+                    } else {
+                        "Asistente"
+                    };
+                    format!("{speaker}: {}", item.content)
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let combined = if recent_history.is_empty() {
+                format!("{system_context}\n\nSolicitud del usuario:\n{prompt}")
+            } else {
+                format!(
+                    "{system_context}\n\nHistorial reciente:\n{recent_history}\n\nSolicitud actual del usuario:\n{prompt}"
+                )
+            };
             let workspace_clone = workspace.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 execute_local_cli_turn(kind, &model, &combined, &workspace_clone)
@@ -668,5 +746,16 @@ mod tests {
             local_agent_auth_arguments(LocalAgentKind::Antigravity),
             ["acp", "--login"]
         );
+    }
+
+    #[test]
+    fn creates_default_profile_once_for_local_agent() {
+        let storage = StorageState::open_in_memory().expect("sqlite");
+        ensure_profile_for_local_agent(&storage, LocalAgentKind::Antigravity);
+        ensure_profile_for_local_agent(&storage, LocalAgentKind::Antigravity);
+        let profiles = storage.list_profiles().expect("list");
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].agent_kind.as_deref(), Some("antigravity"));
+        assert!(profiles[0].enabled);
     }
 }

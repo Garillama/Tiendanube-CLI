@@ -330,12 +330,21 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
     setMode((prev) => (prev === "split" ? "split" : "chat"));
   }, [activeProfile?.id, bridge, selectedAlias, selectedTheme, sessions.length]);
 
-  const submitChat = async (event: FormEvent) => {
-    event.preventDefault();
+  const sendChatPrompt = async () => {
     const text = prompt.trim();
-    if (!text || !selectedAlias || !selectedTheme || !activeProfile) return;
+    if (!text || sending || !selectedAlias || !selectedTheme || !activeProfile) return;
     setSending(true);
     setChatError("");
+    setPrompt("");
+    const optimisticUser: ChatMessage = {
+      id: `pending-${Date.now()}`,
+      sessionId: activeSessionId || "pending",
+      role: "user",
+      content: text,
+      providerLabel: null,
+      createdAt: String(Date.now())
+    };
+    setMessages((current) => [...current, optimisticUser]);
     try {
       let targetSessionId = activeSessionId;
       if (!targetSessionId) {
@@ -363,13 +372,19 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
         themeProductive: selectedTheme.productive
       });
       setMessages(updated);
-      setPrompt("");
       if (themeWorkspacePath) void refreshWorkspaceInspector(themeWorkspacePath);
     } catch (error) {
+      setMessages((current) => current.filter((item) => item.id !== optimisticUser.id));
+      setPrompt(text);
       setChatError(error instanceof Error ? error.message : "Error al ejecutar el agente");
     } finally {
       setSending(false);
     }
+  };
+
+  const submitChat = async (event: FormEvent) => {
+    event.preventDefault();
+    await sendChatPrompt();
   };
 
   const openFilePreview = async (entry: WorkspaceFileEntry) => {
@@ -681,14 +696,24 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
                 <section className="chat-pane" aria-label="Estudio de agentes">
                   <div className="chat-scroll">
                     {messages.length ? (
-                      messages.map((msg) => (
-                        <article key={msg.id} className={`msg-bubble msg-bubble--${msg.role}`}>
-                          <header>
-                            <strong>{msg.role === "user" ? "Tú" : msg.providerLabel || "Agente"}</strong>
-                          </header>
-                          <pre>{msg.content}</pre>
-                        </article>
-                      ))
+                      <>
+                        {messages.map((msg) => (
+                          <article key={msg.id} className={`msg-bubble msg-bubble--${msg.role}`}>
+                            <header>
+                              <strong>{msg.role === "user" ? "Tú" : msg.providerLabel || "Agente"}</strong>
+                            </header>
+                            <pre>{msg.content}</pre>
+                          </article>
+                        ))}
+                        {sending && (
+                          <article className="msg-bubble msg-bubble--assistant msg-bubble--thinking" aria-live="polite">
+                            <header>
+                              <strong>{activeProfile?.label || "Agente"}</strong>
+                            </header>
+                            <pre>Pensando y analizando el workspace…</pre>
+                          </article>
+                        )}
+                      </>
                     ) : (
                       <div className="chat-hero">
                         <div className="chat-hero__orb"><Icon name="sparkles" /></div>
@@ -725,7 +750,13 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
                       rows={3}
                       value={prompt}
                       onChange={(event) => setPrompt(event.target.value)}
-                      placeholder="Describe el cambio para la plantilla o pide revisar un archivo…"
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && !event.shiftKey) {
+                          event.preventDefault();
+                          void sendChatPrompt();
+                        }
+                      }}
+                      placeholder="Describe el cambio para la plantilla o pide revisar un archivo… (Enter envía, Shift+Enter salto de línea)"
                       disabled={sending}
                     />
 

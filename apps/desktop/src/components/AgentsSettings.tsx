@@ -64,11 +64,14 @@ export function AgentsSettings({
     const timer = window.setInterval(() => {
       void bridge.localAgentAuthPoll(authSession.sessionId).then((next) => {
         setAuthSession(next);
-        if (!next.running) void refreshAgents();
+        if (!next.running) {
+          void refreshAgents();
+          onProfilesChanged();
+        }
       }).catch(() => setError("No se pudo leer la terminal de autenticación"));
     }, 600);
     return () => window.clearInterval(timer);
-  }, [authSession?.running, authSession?.sessionId, bridge, refreshAgents]);
+  }, [authSession?.running, authSession?.sessionId, bridge, onProfilesChanged, refreshAgents]);
 
   const confirmConsent = async () => {
     if (!pendingConsent) return;
@@ -80,8 +83,9 @@ export function AgentsSettings({
     try {
       await bridge.localAgentSetPermission(kind, true);
       await refreshAgents();
+      onProfilesChanged();
       if (current?.authenticated) {
-        setFeedback(`${agentLabels[kind]} autorizado para sesiones locales en este equipo.`);
+        setFeedback(`${agentLabels[kind]} autorizado y perfil activado para el chat.`);
         return;
       }
       setAuthSession(await bridge.localAgentAuthStart(kind));

@@ -7,7 +7,8 @@ mod workspace;
 
 use agents::{
     chat_send_message, local_agent_auth_input, local_agent_auth_poll, local_agent_auth_start,
-    local_agent_auth_stop, local_agent_set_permission, local_agent_statuses, LocalAgentState,
+    local_agent_auth_stop, local_agent_set_permission, local_agent_statuses,
+    sync_granted_agent_profiles, LocalAgentState,
 };
 use config::load_local_config;
 use pty::{pty_resize, pty_start, pty_stop, pty_write, PtyState};
@@ -84,6 +85,7 @@ fn workspace_git_init(
 
 #[tauri::command]
 fn model_profiles_list(storage: State<'_, StorageState>) -> Result<Vec<ModelProfile>, String> {
+    sync_granted_agent_profiles(&storage);
     storage.list_profiles()
 }
 
