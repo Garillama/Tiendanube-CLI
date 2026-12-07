@@ -208,11 +208,10 @@ export function AgentsSettings({
     <section className="agents-view" aria-label="Modelos y agentes locales">
       <header className="agents-view__head">
         <div>
-          <span className="eyebrow">Runtimes locales y APIs cifradas</span>
           <h1>Modelos y Agentes</h1>
           <p>
-            Conecta tus CLIs locales autenticados (Codex, Claude Code, Antigravity) o registra API
-            Keys de OpenAI y Anthropic cifradas localmente con AES-256-GCM.
+            Instala y conecta tus CLIs locales (Antigravity `agy`, Codex y Claude Code) o guarda
+            API Keys de OpenAI y Anthropic cifradas localmente con AES-256-GCM.
           </p>
         </div>
         <button className="btn-ghost" onClick={() => void refreshAgents()} disabled={loadingAgents}>
@@ -252,73 +251,85 @@ export function AgentsSettings({
         </span>
       </div>
 
-      <div className="agent-grid">
-        {(["antigravity", "codex", "claude"] as LocalAgentKind[]).map((kind) => {
-          const item = statuses.find((s) => s.kind === kind);
-          const installHint = item?.installHint || fallbackInstallHints[kind];
-          return (
-            <article className={`agent-tile ${item?.authenticated && item?.permissionGranted ? "is-ready" : ""}`} key={kind}>
-              <div className="agent-tile__top">
-                <div className="agent-tile__icon">
-                  <Icon name={kind === "codex" ? "terminal" : kind === "claude" ? "sparkles" : "cpu"} />
-                </div>
-                <div>
-                  <strong>{agentLabels[kind]}</strong>
-                  <small>{item?.version || (loadingAgents ? "Comprobando…" : "CLI no detectado")}</small>
-                </div>
-              </div>
-
-              <div className="agent-tile__badges">
-                <span className={`status-tag ${item?.authenticated ? "is-ok" : "is-warn"}`}>
-                  {item?.authenticated ? "Sesión activa" : item?.installed ? "Requiere login" : "No instalado"}
-                </span>
-                <span className={`status-tag ${item?.permissionGranted ? "is-ok" : ""}`}>
-                  {item?.permissionGranted ? "Permitido" : "Sin permiso"}
-                </span>
-              </div>
-
-              <code className="agent-tile__cmd" title={installHint}>{installHint}</code>
-
-              <div className="agent-tile__actions">
-                {item?.installed ? (
-                  <>
-                    {item.permissionGranted ? (
+      <table className="agent-table" aria-label="CLIs de agentes locales">
+        <thead>
+          <tr>
+            <th>Agente CLI</th>
+            <th>Estado</th>
+            <th>Acciones</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(["antigravity", "codex", "claude"] as LocalAgentKind[]).map((kind) => {
+            const item = statuses.find((s) => s.kind === kind);
+            const installHint = item?.installHint || fallbackInstallHints[kind];
+            return (
+              <tr key={kind}>
+                <td>
+                  <div className="agent-row__identity">
+                    <div className="agent-row__icon">
+                      <Icon name={kind === "codex" ? "terminal" : kind === "claude" ? "sparkles" : "cpu"} />
+                    </div>
+                    <div>
+                      <strong>{agentLabels[kind]}</strong>
+                      <small>{item?.version || (loadingAgents ? "Comprobando…" : "CLI no detectado")}</small>
+                      <code className="agent-row__cmd" title={installHint}>{installHint}</code>
+                    </div>
+                  </div>
+                </td>
+                <td>
+                  <div className="agent-row__badges">
+                    <span className={`status-tag ${item?.authenticated ? "is-ok" : "is-warn"}`}>
+                      {item?.authenticated ? "Sesión activa" : item?.installed ? "Requiere login" : "No instalado"}
+                    </span>
+                    <span className={`status-tag ${item?.permissionGranted ? "is-ok" : ""}`}>
+                      {item?.permissionGranted ? "Permitido" : "Sin permiso"}
+                    </span>
+                  </div>
+                </td>
+                <td>
+                  <div className="agent-row__actions">
+                    {item?.installed ? (
                       <>
-                        {!item.authenticated && (
+                        {item.permissionGranted ? (
+                          <>
+                            {!item.authenticated && (
+                              <button className="btn-primary" onClick={() => setPendingConsent(kind)}>
+                                Iniciar sesión
+                              </button>
+                            )}
+                            <button className="btn-ghost" onClick={() => void revokePermission(kind)}>
+                              Revocar permiso
+                            </button>
+                          </>
+                        ) : (
                           <button className="btn-primary" onClick={() => setPendingConsent(kind)}>
-                            Iniciar sesión
+                            Permitir y conectar
                           </button>
                         )}
-                        <button className="btn-ghost" onClick={() => void revokePermission(kind)}>
-                          Revocar permiso
+                        <button
+                          className="btn-ghost"
+                          onClick={() => setPendingInstall({ kind, update: true })}
+                        >
+                          Actualizar CLI
                         </button>
                       </>
                     ) : (
-                      <button className="btn-primary" onClick={() => setPendingConsent(kind)}>
-                        Permitir y conectar
+                      <button
+                        className="btn-primary"
+                        onClick={() => setPendingInstall({ kind, update: false })}
+                        disabled={loadingAgents || Boolean(authSession?.running)}
+                      >
+                        Instalar {agentLabels[kind]}
                       </button>
                     )}
-                    <button
-                      className="btn-ghost"
-                      onClick={() => setPendingInstall({ kind, update: true })}
-                    >
-                      Actualizar CLI
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    className="btn-primary"
-                    onClick={() => setPendingInstall({ kind, update: false })}
-                    disabled={loadingAgents || Boolean(authSession?.running)}
-                  >
-                    Instalar {agentLabels[kind]}
-                  </button>
-                )}
-              </div>
-            </article>
-          );
-        })}
-      </div>
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
 
       {authSession && (
         <section className="auth-box" aria-label={`Terminal de ${cliTaskKind === "install" ? "instalación" : "login"} ${agentLabels[authSession.kind]}`}>
@@ -353,8 +364,8 @@ export function AgentsSettings({
         </section>
       )}
 
-      <div className="profiles-layout">
-        <form className="surface-card" onSubmit={(event) => void createProfile(event)}>
+      <div className="profiles-section">
+        <form className="flat-block" onSubmit={(event) => void createProfile(event)}>
           <h3>Nuevo perfil de chat</h3>
           <label>
             Proveedor
@@ -424,7 +435,7 @@ export function AgentsSettings({
           </button>
         </form>
 
-        <section className="surface-card">
+        <section className="flat-block">
           <h3>Perfiles guardados ({profiles.length})</h3>
           {profiles.length ? (
             <ul className="saved-profiles">
