@@ -65,7 +65,7 @@ function createMockBridge(): StudioBridge {
 }
 
 describe("Tiendanube CLI Studio", () => {
-  it("inicia directamente en la Terminal PTY con tiendas y plantillas LIVE/NO LIVE", async () => {
+  it("inicia directamente en la Terminal PTY, soporta Split/Chat y muestra estados LIVE/NO LIVE", async () => {
     const user = userEvent.setup();
     const bridge = createMockBridge();
     render(<App bridge={bridge} />);
@@ -78,10 +78,10 @@ describe("Tiendanube CLI Studio", () => {
       expect(bridge.ptyStart).toHaveBeenCalledWith(expect.objectContaining({ mode: "shell" }));
     });
 
-    await user.click(screen.getByRole("button", { name: "Estudio (Chat)" }));
+    await user.click(screen.getByRole("button", { name: "Split" }));
     expect(await screen.findByText(/Codex Local/i)).toBeInTheDocument();
 
-    const textarea = screen.getByPlaceholderText(/Revisa sections\/header\.tpl/i);
+    const textarea = screen.getByPlaceholderText(/Describe el cambio para la plantilla/i);
     await user.type(textarea, "Revisa header.tpl");
     await user.click(screen.getByRole("button", { name: "Enviar" }));
 
@@ -90,14 +90,14 @@ describe("Tiendanube CLI Studio", () => {
     });
   });
 
-  it("exige confirmacion humana antes de lanzar theme pull en PTY", async () => {
+  it("exige confirmacion humana antes de lanzar theme pull en PTY y abre paleta Ctrl+K", async () => {
     const user = userEvent.setup();
     const bridge = createMockBridge();
     render(<App bridge={bridge} />);
 
     expect(await screen.findByText("templates/home.tpl")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /Descargar \(`theme pull`\)/i }));
+    await user.click(screen.getByRole("button", { name: /Descargar plantilla/i }));
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Confirmar acción" }));
@@ -108,5 +108,8 @@ describe("Tiendanube CLI Studio", () => {
         themeId: "456"
       }));
     });
+
+    await user.click(screen.getByRole("button", { name: /Comandos/i }));
+    expect(screen.getByRole("dialog", { name: "Paleta de comandos" })).toBeInTheDocument();
   });
 });

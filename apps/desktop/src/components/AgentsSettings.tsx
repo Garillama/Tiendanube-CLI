@@ -7,6 +7,7 @@ import type {
   ModelProviderKind,
   StudioBridge
 } from "../lib/bridge";
+import { Icon } from "./Icons";
 
 const agentLabels: Record<LocalAgentKind, string> = {
   codex: "Codex",
@@ -35,7 +36,7 @@ export function AgentsSettings({
   const [authSession, setAuthSession] = useState<LocalAgentSession | null>(null);
 
   const [provider, setProvider] = useState<ModelProviderKind>("local-cli");
-  const [agentKind, setAgentKind] = useState<LocalAgentKind>("claude");
+  const [agentKind, setAgentKind] = useState<LocalAgentKind>("antigravity");
   const [label, setLabel] = useState("");
   const [model, setModel] = useState("default");
   const [apiKey, setApiKey] = useState("");
@@ -96,7 +97,7 @@ export function AgentsSettings({
     try {
       await bridge.localAgentSetPermission(kind, false);
       await refreshAgents();
-      setFeedback(`Permiso local de ${agentLabels[kind]} revocado. Su sesión oficial no se cerró.`);
+      setFeedback(`Permiso local de ${agentLabels[kind]} revocado.`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "No se pudo revocar el permiso");
     }
@@ -162,58 +163,66 @@ export function AgentsSettings({
   };
 
   return (
-    <section className="agents-panel" aria-label="Modelos y agentes locales">
-      <header className="agents-panel__header">
+    <section className="agents-view" aria-label="Modelos y agentes locales">
+      <header className="agents-view__head">
         <div>
-          <span>Estilo Orca · Autenticación oficial o API Key</span>
-          <h2>Modelos y Agentes Locales</h2>
+          <span className="eyebrow">Runtimes locales y APIs cifradas</span>
+          <h1>Modelos y Agentes</h1>
           <p>
-            Usa tus suscripciones locales (Codex, Claude Code, Antigravity) sin copiar tokens, o
-            conecta una API Key de OpenAI / Anthropic cifrada localmente con AES-256-GCM en SQLite.
+            Conecta tus CLIs locales autenticados (Codex, Claude Code, Antigravity) o registra API
+            Keys de OpenAI y Anthropic cifradas localmente con AES-256-GCM.
           </p>
         </div>
-        <button className="tn-btn" onClick={() => void refreshAgents()} disabled={loadingAgents}>
-          {loadingAgents ? "Comprobando…" : "Comprobar CLIs"}
+        <button className="btn-ghost" onClick={() => void refreshAgents()} disabled={loadingAgents}>
+          <Icon name="refresh" />
+          <span>{loadingAgents ? "Comprobando…" : "Comprobar CLIs"}</span>
         </button>
       </header>
 
-      <div className="agent-cards">
+      <div className="agent-grid">
         {(["codex", "claude", "antigravity"] as LocalAgentKind[]).map((kind) => {
           const item = statuses.find((s) => s.kind === kind);
           return (
-            <article className="agent-card" key={kind}>
-              <div className="agent-card__head">
-                <strong>{agentLabels[kind]}</strong>
-                <small>{item?.version || (loadingAgents ? "Comprobando…" : "CLI no detectado")}</small>
+            <article className={`agent-tile ${item?.authenticated ? "is-ready" : ""}`} key={kind}>
+              <div className="agent-tile__top">
+                <div className="agent-tile__icon">
+                  <Icon name={kind === "codex" ? "terminal" : kind === "claude" ? "sparkles" : "cpu"} />
+                </div>
+                <div>
+                  <strong>{agentLabels[kind]}</strong>
+                  <small>{item?.version || (loadingAgents ? "Comprobando…" : "CLI no detectado")}</small>
+                </div>
               </div>
-              <div className="agent-card__pills">
-                <span className={`pill ${item?.authenticated ? "pill--ok" : "pill--warn"}`}>
-                  {item?.authenticated ? "Sesión iniciada" : item?.installed ? "Requiere login" : "No instalado"}
+
+              <div className="agent-tile__badges">
+                <span className={`status-tag ${item?.authenticated ? "is-ok" : "is-warn"}`}>
+                  {item?.authenticated ? "Sesión activa" : item?.installed ? "Requiere login" : "No instalado"}
                 </span>
-                <span className={`pill ${item?.permissionGranted ? "pill--ok" : "pill--muted"}`}>
+                <span className={`status-tag ${item?.permissionGranted ? "is-ok" : ""}`}>
                   {item?.permissionGranted ? "Permitido" : "Sin permiso"}
                 </span>
               </div>
-              <div className="agent-card__actions">
+
+              <div className="agent-tile__actions">
                 {item?.installed ? (
                   item.permissionGranted ? (
                     <>
                       {!item.authenticated && (
-                        <button className="tn-btn tn-btn--primary" onClick={() => setPendingConsent(kind)}>
+                        <button className="btn-primary" onClick={() => setPendingConsent(kind)}>
                           Iniciar sesión
                         </button>
                       )}
-                      <button className="tn-btn" onClick={() => void revokePermission(kind)}>
+                      <button className="btn-ghost" onClick={() => void revokePermission(kind)}>
                         Revocar permiso
                       </button>
                     </>
                   ) : (
-                    <button className="tn-btn tn-btn--primary" onClick={() => setPendingConsent(kind)}>
+                    <button className="btn-primary" onClick={() => setPendingConsent(kind)}>
                       Permitir y conectar
                     </button>
                   )
                 ) : (
-                  <button className="tn-btn" disabled>CLI no instalado</button>
+                  <button className="btn-ghost" disabled>CLI no instalado</button>
                 )}
               </div>
             </article>
@@ -222,10 +231,10 @@ export function AgentsSettings({
       </div>
 
       {authSession && (
-        <section className="auth-terminal" aria-label={`Terminal de login ${agentLabels[authSession.kind]}`}>
+        <section className="auth-box" aria-label={`Terminal de login ${agentLabels[authSession.kind]}`}>
           <header>
             <strong>{agentLabels[authSession.kind]} · Login oficial</strong>
-            <span>{authSession.running ? "En ejecución" : authSession.exitCode === 0 ? "Completado" : "Finalizado"}</span>
+            <span>{authSession.running ? "En ejecución…" : authSession.exitCode === 0 ? "Completado" : "Finalizado"}</span>
           </header>
           <pre role="log" aria-live="polite">
             {authSession.lines.length ? authSession.lines.join("\n") : "Iniciando autenticación…"}
@@ -233,26 +242,26 @@ export function AgentsSettings({
           {authSession.running ? (
             <form onSubmit={(event) => void submitAuthInput(event)}>
               <input name="authInput" placeholder="Respuesta solicitada por el CLI…" autoComplete="off" />
-              <button className="tn-btn tn-btn--primary">Enviar</button>
+              <button className="btn-primary">Enviar</button>
               <button
                 type="button"
-                className="tn-btn tn-btn--danger"
+                className="btn-danger"
                 onClick={() => void bridge.localAgentAuthStop(authSession.sessionId).then(setAuthSession)}
               >
                 Cancelar
               </button>
             </form>
           ) : (
-            <button className="tn-btn" onClick={() => setAuthSession(null)}>Cerrar terminal</button>
+            <button className="btn-ghost" onClick={() => setAuthSession(null)}>Cerrar salida</button>
           )}
         </section>
       )}
 
-      <div className="profiles-grid">
-        <form className="profile-form" onSubmit={(event) => void createProfile(event)}>
+      <div className="profiles-layout">
+        <form className="surface-card" onSubmit={(event) => void createProfile(event)}>
           <h3>Nuevo perfil de chat</h3>
           <label>
-            Modo de proveedor
+            Proveedor
             <select
               value={provider}
               onChange={(event) => {
@@ -271,9 +280,9 @@ export function AgentsSettings({
             <label>
               CLI Local
               <select value={agentKind} onChange={(event) => setAgentKind(event.target.value as LocalAgentKind)}>
+                <option value="antigravity">Antigravity (`agy`)</option>
                 <option value="claude">Claude Code (`claude`)</option>
                 <option value="codex">Codex (`codex`)</option>
-                <option value="antigravity">Antigravity (`agy`)</option>
               </select>
             </label>
           )}
@@ -283,7 +292,7 @@ export function AgentsSettings({
             <input
               value={label}
               onChange={(event) => setLabel(event.target.value)}
-              placeholder="Ej. Claude Ipanema Local"
+              placeholder="Ej. Antigravity Ipanema"
               required
               maxLength={120}
             />
@@ -307,37 +316,37 @@ export function AgentsSettings({
                 type="password"
                 value={apiKey}
                 onChange={(event) => setApiKey(event.target.value)}
-                placeholder="Se cifra en SQLite local"
+                placeholder="Cifrada localmente en SQLite"
                 required
                 autoComplete="off"
               />
             </label>
           )}
 
-          <button className="tn-btn tn-btn--primary" disabled={saving || !label.trim()}>
+          <button className="btn-primary" disabled={saving || !label.trim()}>
             {saving ? "Guardando…" : "Guardar perfil"}
           </button>
         </form>
 
-        <div className="profile-list">
-          <h3>Perfiles configurados ({profiles.length})</h3>
+        <section className="surface-card">
+          <h3>Perfiles guardados ({profiles.length})</h3>
           {profiles.length ? (
-            <ul>
+            <ul className="saved-profiles">
               {profiles.map((profile) => (
                 <li key={profile.id}>
                   <div>
                     <strong>{profile.label}</strong>
                     <small>
                       {profile.provider === "local-cli"
-                        ? `CLI ${profile.agentKind ?? "—"} · modelo ${profile.model}`
+                        ? `CLI ${profile.agentKind ?? "—"} · ${profile.model}`
                         : `${profile.provider} · ${profile.model} · API key cifrada`}
                     </small>
                   </div>
-                  <div className="profile-list__actions">
-                    <button className="tn-btn" onClick={() => void toggleProfile(profile)}>
+                  <div>
+                    <button className="btn-ghost" onClick={() => void toggleProfile(profile)}>
                       {profile.enabled ? "Activo" : "Inactivo"}
                     </button>
-                    <button className="tn-btn tn-btn--danger" onClick={() => void deleteProfile(profile.id)}>
+                    <button className="btn-danger" onClick={() => void deleteProfile(profile.id)}>
                       Eliminar
                     </button>
                   </div>
@@ -345,24 +354,26 @@ export function AgentsSettings({
               ))}
             </ul>
           ) : (
-            <p className="muted-empty">Aún no hay perfiles guardados. Crea uno para usar el chat.</p>
+            <p className="muted-copy">Aún no hay perfiles configurados en este dispositivo.</p>
           )}
-        </div>
+        </section>
       </div>
 
-      {feedback && <p className="tn-inline-ok" role="status">{feedback}</p>}
-      {error && <p className="tn-inline-error" role="alert">{error}</p>}
+      {feedback && <p className="inline-alert inline-alert--ok" role="status">{feedback}</p>}
+      {error && <p className="inline-alert inline-alert--error" role="alert">{error}</p>}
 
       {pendingConsent && (
-        <div className="consent-dialog" role="alertdialog" aria-modal="true" aria-labelledby="consent-title">
-          <strong id="consent-title">¿Permitir que Tiendanube-CLI use {agentLabels[pendingConsent]}?</strong>
-          <p>
-            Se ejecutará únicamente el CLI oficial instalado en este equipo. Las credenciales permanecen en el
-            almacén del proveedor y este permiso no autoriza iniciar `watch` ni publicar plantillas.
-          </p>
-          <div>
-            <button className="tn-btn" onClick={() => setPendingConsent(null)}>Cancelar</button>
-            <button className="tn-btn tn-btn--primary" onClick={() => void confirmConsent()}>Permitir uso local</button>
+        <div className="modal-backdrop" role="presentation">
+          <div className="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="consent-title">
+            <strong id="consent-title">¿Permitir el uso de {agentLabels[pendingConsent]}?</strong>
+            <p>
+              Se ejecutará el CLI oficial instalado en este equipo. Las credenciales permanecen en
+              el almacén del proveedor y nunca autorizan publicar plantillas ni activar watch.
+            </p>
+            <div className="modal-card__actions">
+              <button className="btn-ghost" onClick={() => setPendingConsent(null)}>Cancelar</button>
+              <button className="btn-primary" onClick={() => void confirmConsent()}>Permitir uso local</button>
+            </div>
           </div>
         </div>
       )}

@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { TiendanubeLogo } from "./TiendanubeLogo";
 import { AgentsSettings } from "./components/AgentsSettings";
+import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
+import { Icon } from "./components/Icons";
+import { InspectorPane } from "./components/InspectorPane";
 import { TerminalPane, type TerminalPaneHandle, type TerminalTab } from "./components/TerminalPane";
 import {
   nativeBridge,
@@ -17,24 +20,26 @@ import {
   type WorkspaceGitStatus
 } from "./lib/bridge";
 
-type CenterTab = "terminal" | "chat" | "agents";
-type InspectorTab = "files" | "git";
+type WorkspaceMode = "terminal" | "split" | "chat" | "agents";
 
 function ThemePublicationBadge({ productive }: { productive: boolean }) {
   return (
     <span
-      className={productive ? "pub-badge pub-badge--live" : "pub-badge pub-badge--draft"}
+      className={productive ? "live-tag live-tag--on" : "live-tag"}
       aria-label={productive ? "Plantilla publicada" : "Plantilla no publicada"}
       title={productive ? "Plantilla publicada en la tienda" : "Plantilla no publicada"}
     >
+      <i aria-hidden="true" />
       {productive ? "LIVE" : "NO LIVE"}
     </span>
   );
 }
 
 export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
-  const [centerTab, setCenterTab] = useState<CenterTab>("terminal");
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("files");
+  const [mode, setMode] = useState<WorkspaceMode>("terminal");
+  const [showExplorer, setShowExplorer] = useState(true);
+  const [showInspector, setShowInspector] = useState(true);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   const [cliStatus, setCliStatus] = useState<TiendanubeCliStatus | null>(null);
   const [workspaceRoot, setWorkspaceRoot] = useState("");
@@ -54,7 +59,6 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
   const [cliError, setCliError] = useState("");
 
   const [files, setFiles] = useState<WorkspaceFileEntry[]>([]);
-  const [fileFilter, setFileFilter] = useState("");
   const [previewFile, setPreviewFile] = useState<WorkspaceFileContent | null>(null);
   const [gitStatus, setGitStatus] = useState<WorkspaceGitStatus | null>(null);
 
@@ -74,6 +78,23 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
   const selectedTheme = themes.find((item) => item.id === selectedThemeId);
   const enabledProfiles = profiles.filter((item) => item.enabled);
   const activeProfile = enabledProfiles.find((item) => item.id === activeProfileId) ?? enabledProfiles[0];
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        setShowExplorer((prev) => !prev);
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "j") {
+        event.preventDefault();
+        setShowInspector((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const loadProfiles = useCallback(async () => {
     try {
@@ -233,31 +254,31 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
     }
   };
 
-  const executeCliAction = async (action: TiendanubeCliAction) => {
+  const executeCliAction = useCallback(async (action: TiendanubeCliAction) => {
     setPendingAction(null);
     setCliError("");
     if (action !== "login" && selectedTheme && !selectedTheme.sectionable) {
       setCliError("Esta plantilla es clásica; esta versión opera solo sobre plantillas seccionables Ipanema.");
       return;
     }
-    setCenterTab("terminal");
+    setMode((prev) => (prev === "split" ? "split" : "terminal"));
     await terminalRef.current?.launchTiendanube(action);
-  };
+  }, [selectedTheme]);
 
-  const requestCliAction = (action: TiendanubeCliAction) => {
+  const requestCliAction = useCallback((action: TiendanubeCliAction) => {
     if (action === "login") {
       void executeCliAction("login");
       return;
     }
     setPendingAction(action);
-  };
+  }, [executeCliAction]);
 
   const handlePtyFinished = useCallback((kind: TerminalTab["kind"]) => {
     if (kind === "login") void loadStores();
     if (kind === "pull" && themeWorkspacePath) void refreshWorkspaceInspector(themeWorkspacePath);
   }, [loadStores, refreshWorkspaceInspector, themeWorkspacePath]);
 
-  const createNewSession = async () => {
+  const createNewSession = useCallback(async () => {
     if (!selectedAlias || !selectedTheme) return;
     const created = await bridge.chatSessionCreate({
       alias: selectedAlias,
@@ -269,8 +290,8 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
     setSessions((current) => [created, ...current]);
     setActiveSessionId(created.id);
     setMessages([]);
-    setCenterTab("chat");
-  };
+    setMode((prev) => (prev === "split" ? "split" : "chat"));
+  }, [activeProfile?.id, bridge, selectedAlias, selectedTheme, sessions.length]);
 
   const submitChat = async (event: FormEvent) => {
     event.preventDefault();
@@ -332,407 +353,395 @@ export function App({ bridge = nativeBridge }: { bridge?: StudioBridge }) {
     }
   };
 
-  const visibleFiles = files.filter((entry) =>
-    entry.path.toLowerCase().includes(fileFilter.trim().toLowerCase())
-  );
+  const paletteItems = useMemo<PaletteItem[]>(() => {
+    const items: PaletteItem[] = [
+      { id: "new-term", label: "Nueva pestaña de terminal", hint: themeWorkspacePath || workspaceRoot, group: "Terminal", icon: "terminal", run: () => { setMode("terminal"); void terminalRef.current?.openShell(); } },
+      { id: "mode-split", label: "Vista Split (Terminal + Chat)", group: "Vista", icon: "split", run: () => setMode("split") },
+      { id: "mode-agents", label: "Modelos y Agentes locales", group: "Vista", icon: "cpu", run: () => setMode("agents") },
+      { id: "toggle-left", label: showExplorer ? "Ocultar explorador" : "Mostrar explorador", hint: "Ctrl+B", group: "Vista", icon: "panelLeft", run: () => setShowExplorer((v) => !v) },
+      { id: "toggle-right", label: showInspector ? "Ocultar inspector" : "Mostrar inspector", hint: "Ctrl+J", group: "Vista", icon: "panelRight", run: () => setShowInspector((v) => !v) },
+      { id: "tn-login", label: "Conectar nueva tienda Tiendanube", hint: "tiendanube auth login --no-link", group: "Tiendanube", icon: "plus", run: () => requestCliAction("login") },
+      { id: "tn-partner", label: "Abrir Portal Partner", hint: "partners.tiendanube.com", group: "Tiendanube", icon: "external", run: () => void bridge.openPartnerPortal() },
+      { id: "ws-root", label: "Cambiar carpeta raíz de workspaces", hint: workspaceRoot, group: "Workspace", icon: "folder", run: () => setEditingRoot(true) }
+    ];
+    if (selectedTheme) {
+      items.push(
+        { id: "tn-pull", label: `Descargar plantilla (${selectedTheme.title})`, hint: "theme pull", group: "Tiendanube", icon: "download", run: () => requestCliAction("pull") },
+        { id: "tn-watch", label: `Iniciar watch (${selectedTheme.title})`, hint: "theme watch", group: "Tiendanube", icon: "eye", run: () => requestCliAction("watch") },
+        { id: "tn-fork", label: `Hacer fork (${selectedTheme.title})`, hint: "theme fork", group: "Tiendanube", icon: "fork", run: () => requestCliAction("fork") }
+      );
+    }
+    for (const store of stores) {
+      items.push({
+        id: `store-${store.alias}`,
+        label: `Cambiar a tienda: ${store.alias}`,
+        hint: store.host || store.storeUrl || undefined,
+        group: "Tiendas",
+        icon: "folder",
+        run: () => { setSelectedAlias(store.alias); setSelectedThemeId(""); setThemeWorkspacePath(""); }
+      });
+    }
+    return items;
+  }, [bridge, requestCliAction, selectedTheme, showExplorer, showInspector, stores, themeWorkspacePath, workspaceRoot]);
+
+  const terminalVisible = mode === "terminal" || mode === "split";
+  const chatVisible = mode === "chat" || mode === "split";
 
   return (
-    <div className="tn-orca">
-      <header className="tn-topbar">
-        <div className="tn-topbar__brand">
-          <TiendanubeLogo />
-          <span className="cli-pill">{cliStatus?.installed ? `CLI ${cliStatus.version}` : "CLI no detectado"}</span>
+    <div className="studio-shell">
+      <header className="studio-topbar">
+        <div className="studio-brand">
+          <TiendanubeLogo variant="mark" />
+          <strong>Tiendanube CLI</strong>
+          <span className="version-chip">{cliStatus?.installed ? `v${cliStatus.version}` : "sin CLI"}</span>
         </div>
 
-        <nav className="tn-topbar__tabs" aria-label="Modos del estudio">
-          <button className={centerTab === "terminal" ? "is-active" : ""} onClick={() => setCenterTab("terminal")}>
-            Terminal
+        <div className="studio-breadcrumb" aria-label="Contexto activo">
+          <span>{selectedAlias || "sin tienda"}</span>
+          <em>/</em>
+          <span>{selectedTheme?.title || "sin plantilla"}</span>
+          {selectedTheme && <ThemePublicationBadge productive={selectedTheme.productive} />}
+        </div>
+
+        <nav className="segmented-nav" aria-label="Modos del estudio">
+          <button className={mode === "terminal" ? "is-active" : ""} onClick={() => setMode("terminal")}>
+            <Icon name="terminal" />
+            <span>Terminal</span>
           </button>
-          <button className={centerTab === "chat" ? "is-active" : ""} onClick={() => setCenterTab("chat")}>
-            Estudio (Chat)
+          <button className={mode === "split" ? "is-active" : ""} onClick={() => setMode("split")}>
+            <Icon name="split" />
+            <span>Split</span>
           </button>
-          <button className={centerTab === "agents" ? "is-active" : ""} onClick={() => setCenterTab("agents")}>
-            Modelos y Agentes
+          <button className={mode === "chat" ? "is-active" : ""} onClick={() => setMode("chat")}>
+            <Icon name="sparkles" />
+            <span>Chat</span>
+          </button>
+          <button className={mode === "agents" ? "is-active" : ""} onClick={() => setMode("agents")}>
+            <Icon name="cpu" />
+            <span>Agentes</span>
           </button>
         </nav>
 
-        <div className="tn-topbar__actions">
-          <button className="tn-btn" onClick={() => void bridge.openPartnerPortal().catch(() => setCliError("No se pudo abrir Portal Partner"))}>
-            Portal Partner
+        <div className="topbar-controls">
+          <button className="palette-trigger" onClick={() => setPaletteOpen(true)} title="Abrir paleta de comandos (Ctrl+K)">
+            <Icon name="command" />
+            <span>Comandos</span>
+            <kbd>Ctrl+K</kbd>
           </button>
           <button
-            className="tn-btn tn-btn--primary"
-            onClick={() => requestCliAction("login")}
-            disabled={!cliStatus?.installed}
+            className={`icon-btn ${showExplorer ? "is-toggled" : ""}`}
+            onClick={() => setShowExplorer((v) => !v)}
+            aria-label="Alternar explorador"
+            title="Explorador (Ctrl+B)"
           >
-            + Conectar tienda
+            <Icon name="panelLeft" />
           </button>
-          <button className="tn-btn" onClick={() => setEditingRoot((value) => !value)}>
-            Workspace
+          <button
+            className={`icon-btn ${showInspector ? "is-toggled" : ""}`}
+            onClick={() => setShowInspector((v) => !v)}
+            aria-label="Alternar inspector"
+            title="Inspector (Ctrl+J)"
+          >
+            <Icon name="panelRight" />
           </button>
         </div>
       </header>
 
       {editingRoot && (
-        <form className="root-bar" onSubmit={(event) => void saveWorkspaceRoot(event)}>
-          <label htmlFor="workspace-root-input">Carpeta raíz donde guardas tus tiendas y plantillas</label>
+        <form className="root-drawer" onSubmit={(event) => void saveWorkspaceRoot(event)}>
+          <Icon name="folder" />
+          <label htmlFor="workspace-root-input">Carpeta raíz de tiendas</label>
           <input
             id="workspace-root-input"
             value={rootDraft}
             onChange={(event) => setRootDraft(event.target.value)}
             placeholder="/home/usuario/tiendanube-workspaces"
           />
-          <button className="tn-btn tn-btn--primary">Guardar</button>
-          <button type="button" className="tn-btn" onClick={() => setEditingRoot(false)}>Cerrar</button>
+          <button className="btn-primary">Guardar</button>
+          <button type="button" className="btn-ghost" onClick={() => setEditingRoot(false)}>Cerrar</button>
         </form>
       )}
 
       {cliStatus && !cliStatus.multiStore && (
-        <div className="tn-banner" role="status">
+        <div className="inline-alert inline-alert--warn" role="status">
           {cliStatus.installed
-            ? `Se detectó Tiendanube CLI ${cliStatus.version}. Para selector multi-tienda necesitas CLI >= 3.0.0 y Node >= 24.22.1.`
-            : "Tiendanube CLI no detectado en el sistema. Instálalo o configura TIENDANUBE_CLI_BIN para habilitar tiendas y plantillas."}
+            ? `Se detectó Tiendanube CLI ${cliStatus.version}. Para selector multi-tienda se recomienda CLI >= 3.0.0.`
+            : "Tiendanube CLI no detectado. Instálalo o configura TIENDANUBE_CLI_BIN."}
         </div>
       )}
 
-      <div className="tn-workspace-grid">
-        <aside className="tn-explorer" aria-label="Explorador Tiendanube">
-          <section className="explorer-section">
-            <header>
-              <h2>01 · Tiendas</h2>
-              <button className="tn-link" onClick={() => void loadStores()} disabled={storesLoading || !cliStatus?.multiStore}>
-                {storesLoading ? "…" : "Actualizar"}
-              </button>
-            </header>
-            {stores.length ? (
-              <ul className="explorer-list">
-                {stores.map((store) => (
-                  <li key={store.alias}>
-                    <button
-                      className={selectedAlias === store.alias ? "is-selected" : ""}
-                      onClick={() => {
-                        setSelectedAlias(store.alias);
-                        setSelectedThemeId("");
-                        setThemeWorkspacePath("");
-                      }}
-                    >
-                      <span className="store-badge">{store.alias.slice(0, 1).toUpperCase()}</span>
-                      <span>
-                        <strong>{store.alias}</strong>
-                        <small>{store.host || store.storeUrl || `#${store.storeId ?? "—"}`}</small>
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="muted-empty">Sin tiendas autorizadas. Usa "+ Conectar tienda".</p>
-            )}
-          </section>
-
-          <section className="explorer-section">
-            <header>
-              <h2>02 · Plantillas</h2>
-              <span>{themes.length}</span>
-            </header>
-            {themesLoading ? (
-              <p className="muted-empty">Consultando plantillas…</p>
-            ) : themes.length ? (
-              <ul className="explorer-list">
-                {themes.map((theme) => (
-                  <li key={theme.id}>
-                    <button
-                      className={selectedThemeId === theme.id ? "is-selected" : ""}
-                      onClick={() => {
-                        setSelectedThemeId(theme.id);
-                        setThemeWorkspacePath("");
-                      }}
-                    >
-                      <span>
-                        <strong>{theme.title}</strong>
-                        <small>#{theme.id} · {theme.sectionable ? "ipanema" : "clásica"}</small>
-                      </span>
-                      <ThemePublicationBadge productive={theme.productive} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="muted-empty">Selecciona una tienda para listar sus plantillas.</p>
-            )}
-          </section>
-
-          <section className="explorer-section">
-            <header>
-              <h2>03 · Acciones CLI</h2>
-            </header>
-            <div className="cli-actions-stack">
-              <button
-                className="tn-btn"
-                disabled={!selectedTheme || !selectedTheme.sectionable}
-                onClick={() => requestCliAction("pull")}
-              >
-                Descargar (`theme pull`)
-              </button>
-              <button
-                className="tn-btn"
-                disabled={!selectedTheme || !themeWorkspacePath}
-                onClick={() => requestCliAction("fork")}
-              >
-                Hacer fork (`theme fork`)
-              </button>
-              <button
-                className="tn-btn"
-                disabled={!selectedTheme || !themeWorkspacePath}
-                onClick={() => requestCliAction("watch")}
-              >
-                Iniciar watch (`theme watch`)
-              </button>
-            </div>
-          </section>
-
-          <section className="explorer-section explorer-section--grow">
-            <header>
-              <h2>04 · Sesiones de chat</h2>
-              <button className="tn-link" onClick={() => void createNewSession()} disabled={!selectedTheme}>
-                + Nueva
-              </button>
-            </header>
-            {sessions.length ? (
-              <ul className="explorer-list">
-                {sessions.map((session) => (
-                  <li key={session.id}>
-                    <button
-                      className={activeSessionId === session.id ? "is-selected" : ""}
-                      onClick={() => {
-                        setActiveSessionId(session.id);
-                        setCenterTab("chat");
-                      }}
-                    >
-                      <span>
-                        <strong>{session.title}</strong>
-                        <small>{session.themeTitle}</small>
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="muted-empty">Cambia a Estudio (Chat) para conversar con agentes sobre el tema.</p>
-            )}
-          </section>
-        </aside>
-
-        <main className="tn-center">
-          <div className="context-strip">
-            <span>{selectedAlias || "sin tienda"}</span>
-            <b>/</b>
-            <span>{selectedTheme?.title || "sin plantilla"}</span>
-            {selectedTheme && <ThemePublicationBadge productive={selectedTheme.productive} />}
-            <span className="context-strip__path">{themeWorkspacePath || workspaceRoot || "—"}</span>
-          </div>
-
-          {cliError && <p className="tn-inline-error" role="alert">{cliError}</p>}
-
-          <div className={centerTab === "terminal" ? "center-view is-active" : "center-view"}>
-            <TerminalPane
-              ref={terminalRef}
-              bridge={bridge}
-              workspacePath={themeWorkspacePath || workspaceRoot}
-              selectedAlias={selectedAlias}
-              selectedThemeId={selectedThemeId}
-              selectedThemeTitle={selectedTheme?.title ?? ""}
-              onSessionFinished={handlePtyFinished}
-              onRequestAction={requestCliAction}
-            />
-          </div>
-
-          {centerTab === "chat" && (
-            <section className="chat-studio" aria-label="Chat de estudio">
-              <div className="chat-thread">
-                {messages.length ? (
-                  messages.map((msg) => (
-                    <article key={msg.id} className={`chat-msg chat-msg--${msg.role}`}>
-                      <header>
-                        <strong>{msg.role === "user" ? "Tú" : msg.providerLabel || "Agente"}</strong>
-                      </header>
-                      <pre>{msg.content}</pre>
-                    </article>
-                  ))
-                ) : (
-                  <div className="chat-empty">
-                    <h2>Estudio Tiendanube CLI</h2>
-                    <p>
-                      {selectedTheme
-                        ? `Contexto listo para ${selectedAlias} · ${selectedTheme.title} (#${selectedTheme.id}). El agente trabajará sobre tu carpeta local sin iniciar watch ni publicar.`
-                        : "Selecciona una tienda y plantilla en el explorador para iniciar una conversación."}
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              <form className="chat-composer" onSubmit={(event) => void submitChat(event)}>
-                <div className="chat-composer__bar">
-                  <label>
-                    Perfil activo
-                    <select value={activeProfile?.id ?? ""} onChange={(event) => setActiveProfileId(event.target.value)}>
-                      {!enabledProfiles.length && <option value="">Configura un modelo o CLI en "Modelos y Agentes"</option>}
-                      {enabledProfiles.map((profile) => (
-                        <option key={profile.id} value={profile.id}>
-                          {profile.label} ({profile.provider === "local-cli" ? profile.agentKind : profile.model})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <button type="button" className="tn-link" onClick={() => setCenterTab("agents")}>
-                    Configurar modelos / CLIs
+      <div className={`studio-body ${!showExplorer ? "no-left" : ""} ${!showInspector ? "no-right" : ""}`}>
+        {showExplorer && (
+          <aside className="studio-rail" aria-label="Explorador Tiendanube">
+            <section className="rail-block">
+              <header>
+                <span>Tienda</span>
+                <div className="rail-actions">
+                  <button className="icon-btn" onClick={() => requestCliAction("login")} title="Conectar nueva tienda" aria-label="Conectar tienda">
+                    <Icon name="plus" />
+                  </button>
+                  <button className="icon-btn" onClick={() => void loadStores()} disabled={storesLoading || !cliStatus?.multiStore} title="Actualizar tiendas" aria-label="Actualizar tiendas">
+                    <Icon name="refresh" />
+                  </button>
+                  <button className="icon-btn" onClick={() => void bridge.openPartnerPortal()} title="Abrir Portal Partner" aria-label="Abrir Portal Partner">
+                    <Icon name="external" />
                   </button>
                 </div>
+              </header>
 
-                <textarea
-                  rows={3}
-                  value={prompt}
-                  onChange={(event) => setPrompt(event.target.value)}
-                  placeholder="Ej. Revisa sections/header.tpl y mejora la accesibilidad del buscador en móvil…"
-                  disabled={sending}
-                />
-
-                <footer>
-                  <span>Carpeta local: {themeWorkspacePath || "pendiente"} · Sin publicación automática</span>
-                  <button
-                    className="tn-btn tn-btn--primary"
-                    disabled={sending || !prompt.trim() || !selectedAlias || !selectedTheme || !activeProfile}
+              {stores.length ? (
+                <div className="store-switcher">
+                  <select
+                    aria-label="Tienda activa"
+                    value={selectedAlias}
+                    onChange={(event) => {
+                      setSelectedAlias(event.target.value);
+                      setSelectedThemeId("");
+                      setThemeWorkspacePath("");
+                    }}
                   >
-                    {sending ? "Ejecutando…" : "Enviar"}
-                  </button>
-                </footer>
-                {chatError && <p className="tn-inline-error" role="alert">{chatError}</p>}
-              </form>
+                    {stores.map((store) => (
+                      <option key={store.alias} value={store.alias}>
+                        {store.alias} {store.host ? `· ${store.host}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <p className="muted-copy">Sin tiendas autorizadas. Pulsa + para conectar.</p>
+              )}
             </section>
-          )}
 
-          {centerTab === "agents" && (
-            <AgentsSettings
-              bridge={bridge}
-              profiles={profiles}
-              onProfilesChanged={() => void loadProfiles()}
-            />
-          )}
-        </main>
+            <section className="rail-block rail-block--scroll">
+              <header>
+                <span>Plantillas</span>
+                <small>{themes.length}</small>
+              </header>
+              {themesLoading ? (
+                <p className="muted-copy">Cargando plantillas…</p>
+              ) : themes.length ? (
+                <ul className="rail-list">
+                  {themes.map((theme) => (
+                    <li key={theme.id}>
+                      <button
+                        className={selectedThemeId === theme.id ? "is-selected" : ""}
+                        onClick={() => {
+                          setSelectedThemeId(theme.id);
+                          setThemeWorkspacePath("");
+                        }}
+                      >
+                        <span className="rail-list__meta">
+                          <strong>{theme.title}</strong>
+                          <small>#{theme.id} · {theme.sectionable ? "ipanema" : "clásica"}</small>
+                        </span>
+                        <ThemePublicationBadge productive={theme.productive} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="muted-copy">Selecciona una tienda para listar plantillas.</p>
+              )}
+            </section>
 
-        <aside className="tn-inspector" aria-label="Inspector del workspace">
-          <header className="inspector-tabs">
-            <button className={inspectorTab === "files" ? "is-active" : ""} onClick={() => setInspectorTab("files")}>
-              Archivos ({files.length})
-            </button>
-            <button
-              className={inspectorTab === "git" ? "is-active" : ""}
-              onClick={() => {
-                setInspectorTab("git");
-                if (themeWorkspacePath) void refreshWorkspaceInspector(themeWorkspacePath);
-              }}
-            >
-              Cambios ({gitStatus?.files.length ?? 0})
-            </button>
-          </header>
+            <section className="rail-block">
+              <header>
+                <span>Acciones CLI</span>
+              </header>
+              <div className="cli-dock">
+                <button disabled={!selectedTheme || !selectedTheme.sectionable} onClick={() => requestCliAction("pull")}>
+                  <Icon name="download" />
+                  <span>Descargar plantilla</span>
+                  <code>pull</code>
+                </button>
+                <button disabled={!selectedTheme || !themeWorkspacePath} onClick={() => requestCliAction("fork")}>
+                  <Icon name="fork" />
+                  <span>Hacer fork</span>
+                  <code>fork</code>
+                </button>
+                <button disabled={!selectedTheme || !themeWorkspacePath} onClick={() => requestCliAction("watch")}>
+                  <Icon name="eye" />
+                  <span>Iniciar watch</span>
+                  <code>watch</code>
+                </button>
+              </div>
+            </section>
 
-          {inspectorTab === "files" ? (
-            <div className="inspector-body">
-              <input
-                className="inspector-search"
-                value={fileFilter}
-                onChange={(event) => setFileFilter(event.target.value)}
-                placeholder="Filtrar archivos…"
-                aria-label="Filtrar archivos"
-              />
-              <ul className="file-tree">
-                {visibleFiles.map((entry) => (
-                  <li key={entry.path}>
-                    <button
-                      className={entry.isDirectory ? "is-dir" : ""}
-                      onClick={() => void openFilePreview(entry)}
-                      disabled={entry.isDirectory}
-                    >
-                      <span>{entry.isDirectory ? "▸" : "·"}</span>
-                      <span>{entry.path}</span>
-                    </button>
-                  </li>
-                ))}
-                {!visibleFiles.length && (
-                  <p className="muted-empty">
-                    {themeWorkspacePath ? "Sin archivos descargados. Usa `theme pull`." : "Selecciona una plantilla."}
-                  </p>
-                )}
-              </ul>
-              {previewFile && (
-                <section className="file-preview" aria-label={`Vista previa ${previewFile.path}`}>
-                  <header>
-                    <strong>{previewFile.path}</strong>
-                    <button className="tn-link" onClick={() => setPreviewFile(null)}>Cerrar</button>
-                  </header>
-                  <pre>{previewFile.content}</pre>
+            <section className="rail-block rail-block--sessions">
+              <header>
+                <span>Hilos de chat</span>
+                <button className="icon-btn" onClick={() => void createNewSession()} disabled={!selectedTheme} aria-label="Nuevo hilo">
+                  <Icon name="plus" />
+                </button>
+              </header>
+              {sessions.length ? (
+                <ul className="rail-list rail-list--compact">
+                  {sessions.map((session) => (
+                    <li key={session.id}>
+                      <button
+                        className={activeSessionId === session.id ? "is-selected" : ""}
+                        onClick={() => {
+                          setActiveSessionId(session.id);
+                          setMode((prev) => (prev === "split" ? "split" : "chat"));
+                        }}
+                      >
+                        <span className="rail-list__meta">
+                          <strong>{session.title}</strong>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="muted-copy">Sin hilos aún.</p>
+              )}
+            </section>
+
+            <footer className="rail-footer">
+              <button className="rail-footer__btn" onClick={() => setEditingRoot((v) => !v)} title={workspaceRoot}>
+                <Icon name="folder" />
+                <span>{workspaceRoot || "Configurar carpeta"}</span>
+              </button>
+            </footer>
+          </aside>
+        )}
+
+        <main className="studio-stage">
+          {cliError && <p className="inline-alert inline-alert--error" role="alert">{cliError}</p>}
+
+          {mode === "agents" ? (
+            <AgentsSettings bridge={bridge} profiles={profiles} onProfilesChanged={() => void loadProfiles()} />
+          ) : (
+            <div className={`stage-panes ${mode === "split" ? "is-split" : ""}`}>
+              <div className={`stage-pane ${terminalVisible ? "is-shown" : ""}`}>
+                <TerminalPane
+                  ref={terminalRef}
+                  bridge={bridge}
+                  workspacePath={themeWorkspacePath || workspaceRoot}
+                  selectedAlias={selectedAlias}
+                  selectedThemeId={selectedThemeId}
+                  selectedThemeTitle={selectedTheme?.title ?? ""}
+                  onSessionFinished={handlePtyFinished}
+                  onRequestAction={requestCliAction}
+                />
+              </div>
+
+              {chatVisible && (
+                <section className="chat-pane" aria-label="Estudio de agentes">
+                  <div className="chat-scroll">
+                    {messages.length ? (
+                      messages.map((msg) => (
+                        <article key={msg.id} className={`msg-bubble msg-bubble--${msg.role}`}>
+                          <header>
+                            <strong>{msg.role === "user" ? "Tú" : msg.providerLabel || "Agente"}</strong>
+                          </header>
+                          <pre>{msg.content}</pre>
+                        </article>
+                      ))
+                    ) : (
+                      <div className="chat-hero">
+                        <div className="chat-hero__orb"><Icon name="sparkles" /></div>
+                        <h2>Asistente sobre tu plantilla</h2>
+                        <p>
+                          {selectedTheme
+                            ? `Contexto activo: ${selectedAlias} / ${selectedTheme.title} (#${selectedTheme.id}). El agente trabaja localmente y nunca publica ni inicia watch.`
+                            : "Selecciona una tienda y una plantilla en el panel izquierdo."}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  <form className="chat-box" onSubmit={(event) => void submitChat(event)}>
+                    <div className="chat-box__top">
+                      <select
+                        aria-label="Perfil de modelo"
+                        value={activeProfile?.id ?? ""}
+                        onChange={(event) => setActiveProfileId(event.target.value)}
+                      >
+                        {!enabledProfiles.length && <option value="">Sin perfil activo — Configura en Agentes</option>}
+                        {enabledProfiles.map((profile) => (
+                          <option key={profile.id} value={profile.id}>
+                            {profile.label} ({profile.provider === "local-cli" ? profile.agentKind : profile.model})
+                          </option>
+                        ))}
+                      </select>
+                      <button type="button" className="text-link" onClick={() => setMode("agents")}>
+                        Configurar modelos
+                      </button>
+                    </div>
+
+                    <textarea
+                      rows={3}
+                      value={prompt}
+                      onChange={(event) => setPrompt(event.target.value)}
+                      placeholder="Describe el cambio para la plantilla o pide revisar un archivo…"
+                      disabled={sending}
+                    />
+
+                    <footer>
+                      <span>{themeWorkspacePath || "workspace pendiente"}</span>
+                      <button
+                        className="btn-primary"
+                        disabled={sending || !prompt.trim() || !selectedAlias || !selectedTheme || !activeProfile}
+                      >
+                        <Icon name="send" />
+                        <span>{sending ? "Ejecutando…" : "Enviar"}</span>
+                      </button>
+                    </footer>
+                    {chatError && <p className="inline-alert inline-alert--error" role="alert">{chatError}</p>}
+                  </form>
                 </section>
               )}
             </div>
-          ) : (
-            <div className="inspector-body">
-              {!gitStatus?.isRepo ? (
-                <div className="git-empty">
-                  <p>Esta carpeta de plantilla aún no tiene control de cambios Git local.</p>
-                  <button className="tn-btn tn-btn--primary" onClick={() => void initLocalGit()} disabled={!themeWorkspacePath}>
-                    Inicializar Git local
-                  </button>
-                </div>
-              ) : (
-                <div className="git-diff-panel">
-                  <header>
-                    <span>Rama: {gitStatus.branch ?? "main"}</span>
-                    <span>{gitStatus.clean ? "Limpio" : `${gitStatus.files.length} archivo(s)`}</span>
-                  </header>
-                  <ul>
-                    {gitStatus.files.map((item) => (
-                      <li key={item.path}>
-                        <code>{item.status}</code>
-                        <span>{item.path}</span>
-                      </li>
-                    ))}
-                  </ul>
-                  {gitStatus.diff && <pre className="diff-block">{gitStatus.diff}</pre>}
-                </div>
-              )}
-            </div>
           )}
-        </aside>
+        </main>
+
+        {showInspector && (
+          <InspectorPane
+            files={files}
+            previewFile={previewFile}
+            gitStatus={gitStatus}
+            themeWorkspacePath={themeWorkspacePath}
+            onSelectFile={(entry) => void openFilePreview(entry)}
+            onClosePreview={() => setPreviewFile(null)}
+            onInitGit={() => void initLocalGit()}
+            onRefreshGit={() => themeWorkspacePath && void refreshWorkspaceInspector(themeWorkspacePath)}
+          />
+        )}
       </div>
 
-      <footer className="tn-statusbar">
-        <span>● Terminal lista</span>
-        <span>Tienda: {selectedAlias || "—"}</span>
-        <span>Plantilla: {selectedTheme ? `${selectedTheme.title} (#${selectedTheme.id})` : "—"}</span>
-        <span>100% local · Sin publicación automática</span>
+      <footer className="studio-statusbar">
+        <span><i aria-hidden="true" />PTY Local</span>
+        <span>{selectedAlias || "—"}</span>
+        <span>{selectedTheme ? `${selectedTheme.title} (#${selectedTheme.id})` : "sin plantilla"}</span>
+        <span><Icon name="shield" /> Sin publicación automática</span>
       </footer>
 
+      <CommandPalette open={paletteOpen} items={paletteItems} onClose={() => setPaletteOpen(false)} />
+
       {pendingAction && (
-        <div className="consent-dialog" role="alertdialog" aria-modal="true" aria-labelledby="tn-confirm-title">
-          <strong id="tn-confirm-title">
-            {pendingAction === "pull"
-              ? "¿Descargar esta plantilla en la terminal?"
-              : pendingAction === "watch"
-                ? "¿Iniciar sincronización automática (`watch`)?"
-                : "¿Hacer fork de la plantilla?"}
-          </strong>
-          <p>
-            {pendingAction === "pull"
-              ? "Tiendanube reemplazará los archivos sincronizados del tema con la versión remota."
-              : pendingAction === "watch"
-                ? "Cada cambio guardado localmente en el tema se subirá a la tienda seleccionada."
-                : "El fork modifica el estado remoto de la plantilla en Tiendanube para habilitar su código."}
-          </p>
-          <div>
-            <button className="tn-btn" onClick={() => setPendingAction(null)}>Cancelar</button>
-            <button className="tn-btn tn-btn--primary" onClick={() => void executeCliAction(pendingAction)}>
-              Confirmar acción
-            </button>
+        <div className="modal-backdrop" role="presentation">
+          <div className="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="tn-confirm-title">
+            <strong id="tn-confirm-title">
+              {pendingAction === "pull"
+                ? "¿Descargar esta plantilla en la terminal?"
+                : pendingAction === "watch"
+                  ? "¿Iniciar sincronización automática (`watch`)?"
+                  : "¿Hacer fork de la plantilla?"}
+            </strong>
+            <p>
+              {pendingAction === "pull"
+                ? "Tiendanube reemplazará los archivos sincronizados del tema con la versión remota."
+                : pendingAction === "watch"
+                  ? "Cada cambio guardado localmente en el tema se subirá a la tienda seleccionada."
+                  : "El fork modifica el estado remoto de la plantilla en Tiendanube para habilitar su código."}
+            </p>
+            <div className="modal-card__actions">
+              <button className="btn-ghost" onClick={() => setPendingAction(null)}>Cancelar</button>
+              <button className="btn-primary" onClick={() => void executeCliAction(pendingAction)}>
+                Confirmar acción
+              </button>
+            </div>
           </div>
         </div>
       )}
